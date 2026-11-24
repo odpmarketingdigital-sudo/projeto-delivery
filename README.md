@@ -483,17 +483,26 @@ loja — é definido pelo Superadmin em **Painel SaaS → Atendente IA**. O flux
 1. **Conexão do número** — `POST /api/whatsapp-ia` com
    `{ establishment_id, action: "connect" }`, chamado pela loja em
    `/painel/whatsapp-ia` (**Conectar WhatsApp**) ou pelo Superadmin em
-   `/painel/admin/ia`, cria a instância na Evolution API (`POST /instance/create`,
-   com `integration: "WHATSAPP-BAILEYS"` e o webhook já apontando para
-   `/api/webhooks/whatsapp`; `403`/`409` = instância já existente) e só então
-   consulta `GET /instance/connect/{instance}` para devolver o QR Code. O nome da
-   instância vem do corpo (opcional), do banco ou é derivado de
-   `whatsapp_instance_prefix` + slug da loja. O QR é lido com o celular da loja e
-   `{ action: "status" }` atualiza `establishments.whatsapp_connected`. Para
-   trocar de aparelho, `{ action: "disconnect" }` executa
-   `DELETE /instance/logout/{instance}` (nome da instância no **path**, chave no
-   header `apikey` e **sem body**), grava `whatsapp_connected = false` e libera
-   um novo QR Code no próximo `connect`. A v2 responde `400` com
+   `/painel/admin/ia`, provisiona a instância na Evolution API
+   ([`ensureEvolutionInstance`](lib/whatsapp/evolution.ts)):
+   `GET /instance/fetchInstances?instanceName=` confere se o nome já existe (o
+   `POST /instance/create` só roda quando falta, com
+   `integration: "WHATSAPP-BAILEYS"`, `qrcode: true` e o bloco `webhook`), depois
+   `POST /webhook/set/{instance}` reaplica o webhook em toda conexão e
+   `GET /webhook/find/{instance}` confirma `enabled: true`, a URL
+   `/api/webhooks/whatsapp` e o evento `MESSAGES_UPSERT` — se a confirmação
+   falhar o QR continua sendo devolvido, com o aviso `webhook_error` no corpo e
+   no painel. Só então `GET /instance/connect/{instance}` devolve o QR Code (com
+   novas tentativas se a sessão ainda estiver subindo). O nome da instância vem
+   do corpo (opcional), do banco ou é derivado de `whatsapp_instance_prefix` +
+   slug da loja, sempre sem repetir nome de outra loja (`-2`, `-3`, ...; se
+   nenhuma variação livre existir a rota responde `409`). O QR é lido com o
+   celular da loja e `{ action: "status" }` atualiza
+   `establishments.whatsapp_connected`. Para trocar de aparelho,
+   `{ action: "disconnect" }` executa `DELETE /instance/logout/{instance}` (nome
+   da instância no **path**, chave no header `apikey` e **sem body**), grava
+   `whatsapp_connected = false` e libera um novo QR Code no próximo `connect`. A
+   v2 responde `400` com
    `{"status":400,"error":"Bad Request","message":["The \"<instance>\" instance
    is not connected"]}` quando a sessão já caiu no celular: esse caso é tratado
    como sucesso (`already_disconnected: true`) e o estado é limpo no banco do

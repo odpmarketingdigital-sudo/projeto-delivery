@@ -83,6 +83,7 @@ interface ConnectionResponse {
   state?: string | null;
   qr_error?: string | null;
   state_error?: string | null;
+  webhook_error?: string | null;
   instance?: string;
   already_disconnected?: boolean;
   instance_deleted?: boolean;
@@ -305,9 +306,11 @@ export function PainelAdminIa() {
           },
         }));
         setFeedback(
-          json.connected
-            ? "Número já conectado."
-            : "QR Code gerado: leia com o WhatsApp da loja (Dispositivos conectados)."
+          json.webhook_error
+            ? `QR Code gerado, mas o webhook da Evolution não foi confirmado: ${json.webhook_error}`
+            : json.connected
+              ? "Número já conectado."
+              : "QR Code gerado: leia com o WhatsApp da loja (Dispositivos conectados)."
         );
         await load();
       } catch (err) {

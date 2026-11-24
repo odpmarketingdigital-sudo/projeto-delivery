@@ -40,6 +40,7 @@ interface ConnectionResponse {
   connected?: boolean;
   state?: string | null;
   qr_error?: string | null;
+  webhook_error?: string | null;
   instance?: string;
   already_disconnected?: boolean;
   message?: string;
@@ -205,7 +206,9 @@ export function PainelWhatsappIa() {
         error: data.qr_error ?? null,
       });
       setFeedback(
-        "QR Code gerado: leia com o WhatsApp do celular da loja em Dispositivos conectados."
+        data.webhook_error
+          ? `QR Code gerado, mas o webhook da Evolution não foi confirmado: ${data.webhook_error}`
+          : "QR Code gerado: leia com o WhatsApp do celular da loja em Dispositivos conectados."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro inesperado.");

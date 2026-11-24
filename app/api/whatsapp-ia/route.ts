@@ -4,13 +4,14 @@
  * `GET`  devolve a configuração da loja + os limites/opções exibidos no painel.
  * `PUT`  salva a configuração (ligar/desligar, nome, personalidade, instruções
  *        e nome da instância na Evolution API).
- * `POST` executa ações de conexão do número: `{ action: "connect" }` cria a
- *        instância (`POST /instance/create`, já com o webhook) e devolve o QR
- *        Code; `{ action: "status" }` atualiza o estado de conexão
- *        (`establishments.whatsapp_connected`); `{ action: "disconnect" }`
- *        encerra a sessão do WhatsApp (`DELETE /instance/logout/{instance}`,
- *        nome no path, sem body), marca a loja como desconectada e libera a
- *        geração de um novo QR Code.
+ * `POST` executa ações de conexão do número: `{ action: "connect" }` garante a
+ *        instância na Evolution (`POST /instance/create`, idempotente) já com o
+ *        webhook da plataforma e o confirma em `POST /webhook/set/{instance}`
+ *        antes de devolver o QR Code; `{ action: "status" }` atualiza o estado
+ *        de conexão (`establishments.whatsapp_connected`);
+ *        `{ action: "disconnect" }` encerra a sessão do WhatsApp
+ *        (`DELETE /instance/logout/{instance}`, nome no path, sem body), marca a
+ *        loja como desconectada e libera a geração de um novo QR Code.
  *
  * Segurança: sessão obrigatória e o mesmo guard do cardápio
  * (`requireMenuAccess` + `resolveMenuEstablishment`): o dono só acessa a própria
@@ -48,7 +49,7 @@ import {
   MAX_AI_CUSTOM_INSTRUCTIONS_LENGTH,
   MAX_WHATSAPP_INSTANCE_NAME_LENGTH,
   aiPersonalityLabel,
-  buildWhatsappInstanceName,
+  buildUniqueWhatsappInstanceName,
   isAiPersonality,
   normalizeAiPersonality,
   normalizeAssistantName,
@@ -59,7 +60,7 @@ import {
   type WhatsappAiConfigRow,
 } from "@/lib/whatsappAssistant";
 import {
-  createEvolutionInstance,
+  ensureEvolutionInstance,
   disconnectEvolutionInstance,
   fetchEvolutionConnectionState,
   fetchEvolutionQrCode,
@@ -416,6 +417,43 @@ async function persistConnectionState(
 }
 
 /**
+ * Nomes de instância já vinculados a outras lojas.
+ *
+ * `excludeId` é a própria loja (o nome dela não conta como ocupado). Em erro,
+ * devolve lista vazia e registra no log: o índice único do banco continua
+ * barrando duplicidade (o POST responde 409).
+ */
+async function loadTakenInstanceNames(excludeId: string): Promise<string[]> {
+  const adminClient = createAdminClient();
+  const { data, error } = await adminClient
+    .from("establishments")
+    .select("id, whatsapp_instance_name")
+    .not("whatsapp_instance_name", "is", null);
+
+  if (error) {
+    if (!isSchemaError(error.message)) {
+      console.error(
+        "[whatsapp-ia] falha ao listar instâncias em uso:",
+        error.message
+      );
+    }
+    return [];
+  }
+
+  return (data ?? [])
+    .filter((row) => {
+      const id = (row as { id?: unknown }).id;
+      return typeof id === "string" && id !== excludeId;
+    })
+    .map((row) => {
+      const name = (row as { whatsapp_instance_name?: unknown })
+        .whatsapp_instance_name;
+      return typeof name === "string" ? name : "";
+    })
+    .filter((name) => name.trim().length > 0);
+}
+
+/**
  * POST /api/whatsapp-ia — ações de conexão do número.
  *
  * Body: { establishment_id (obrigatório),
@@ -427,8 +465,9 @@ async function persistConnectionState(
  * da instância enviado por quem não é Superadmin é ignorado.
  *
  * - `connect`: garante o nome da instância (body → banco → `<prefixo>-<slug>`
- *   da configuração global), cria a instância (idempotente) e devolve o QR Code
- *   para o celular da loja ler em WhatsApp → Dispositivos conectados.
+ *   da configuração global, sempre inédito entre as lojas), cria/confirma a
+ *   instância e o webhook dela na Evolution e devolve o QR Code para o celular
+ *   da loja ler em WhatsApp → Dispositivos conectados.
  * - `status`: consulta o estado atual e sincroniza `whatsapp_connected`.
  * - `disconnect`: encerra a sessão do número com
  *   `DELETE /instance/logout/{instanceName}` (nome no PATH, chave no header
@@ -503,20 +542,27 @@ export async function POST(request: Request) {
   );
 
   // Nome da instância: informado > já gravado > derivado do prefixo global.
+  //
+  // O derivado precisa ser INÉDITO: o nome é único no banco e é a chave que o
+  // webhook usa para achar a loja, então duas lojas não podem compartilhar
+  // instância (elas receberiam as mensagens uma da outra).
   const globalAi = await getGlobalAiSettings();
-  const derivedInstance = buildWhatsappInstanceName(
-    globalAi.instancePrefix,
-    store?.slug ?? target.id
-  );
-  const instanceName = requestedInstance ?? storedInstance ?? derivedInstance;
+  const instanceName =
+    requestedInstance ??
+    storedInstance ??
+    buildUniqueWhatsappInstanceName(
+      globalAi.instancePrefix,
+      store?.slug ?? target.id,
+      await loadTakenInstanceNames(target.id)
+    );
 
   if (!instanceName) {
     return NextResponse.json(
       {
         error:
-          "Não foi possível definir o nome da instância da Evolution API para esta loja.",
+          "Não foi possível gerar um nome inédito de instância da Evolution API para esta loja.",
       },
-      { status: 400 }
+      { status: 409 }
     );
   }
 
@@ -565,22 +611,27 @@ export async function POST(request: Request) {
   }
 
   if (action === "connect") {
-    // 1) A instância precisa existir ANTES do /instance/connect: na Evolution v2
-    //    uma instância nova responde 404 nesse endpoint. O create é idempotente
-    //    (403/409 = "already exists"), então chamar sempre é seguro.
-    const created = await createEvolutionInstance(instanceName);
-    if (!created.ok) {
+    // 1) Instância + webhook. O create é idempotente (403/409 = "already
+    //    exists") e o `POST /webhook/set` confirma que a instância aponta para
+    //    `/api/webhooks/whatsapp` — inclusive quando ela já existia.
+    const setup = await ensureEvolutionInstance(instanceName);
+    if (!setup.ok) {
       return NextResponse.json(
         {
-          error: created.error ?? "Falha ao criar a instância na Evolution API.",
+          error: setup.error ?? "Falha ao criar a instância na Evolution API.",
           instance: instanceName,
         },
         { status: 502 }
       );
     }
 
-    // 2) Instância existente → busca o QR Code (base64/pairing code).
-    const qr = await fetchEvolutionQrCode(instanceName);
+    // 2) Instância existente → busca o QR Code (base64/pairing code). As
+    //    tentativas cobrem o intervalo em que a sessão recém-criada ainda está
+    //    subindo e o `/instance/connect` responde 404.
+    const qr = await fetchEvolutionQrCode(instanceName, {
+      retries: 2,
+      retryDelayMs: 1000,
+    });
     const connection = await fetchEvolutionConnectionState(instanceName);
 
     if (!connection.error) {
@@ -589,9 +640,9 @@ export async function POST(request: Request) {
 
     // O próprio create devolve `qrcode` em várias versões: usar como fallback
     // evita a tela vazia quando o /connect responde 404 logo após a criação.
-    const base64 = qr.base64 ?? created.qrcode?.base64 ?? null;
-    const code = qr.code ?? created.qrcode?.code ?? null;
-    const pairingCode = qr.pairingCode ?? created.qrcode?.pairingCode ?? null;
+    const base64 = qr.base64 ?? setup.qrcode?.base64 ?? null;
+    const code = qr.code ?? setup.qrcode?.code ?? null;
+    const pairingCode = qr.pairingCode ?? setup.qrcode?.pairingCode ?? null;
     const hasQr = Boolean(base64 || code || pairingCode);
     // Sem QR mas com o número já conectado não é erro.
     const qrError = hasQr || connection.connected ? null : qr.error ?? null;
@@ -600,7 +651,7 @@ export async function POST(request: Request) {
       {
         action: "connect",
         instance: instanceName,
-        already_exists: created.alreadyExists === true,
+        already_exists: setup.alreadyExists === true,
         // Contrato do painel (PainelWhatsappIa): `qr.base64` em data URI.
         qr: {
           base64,
@@ -610,6 +661,14 @@ export async function POST(request: Request) {
         // Alias achatado para integrações que esperam o base64 na raiz.
         qrcode: base64,
         qr_error: qrError,
+        // Webhook da instância: `verified` só é `true` depois do `GET
+        // /webhook/find` confirmar `enabled: true` + URL da plataforma.
+        webhook: {
+          ok: setup.webhook?.ok === true,
+          verified: setup.webhook?.verified === true,
+          url: setup.webhook?.url ?? null,
+        },
+        webhook_error: setup.webhook?.error ?? null,
         state: connection.state,
         connected: connection.connected,
         state_error: connection.error ?? null,

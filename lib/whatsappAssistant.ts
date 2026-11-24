@@ -349,6 +349,50 @@ export function buildWhatsappInstanceName(
   return normalizeWhatsappInstanceName(`${cleanPrefix}-${cleanReference}`);
 }
 
+/** Máximo de variações tentadas quando o nome derivado já está em uso. */
+const MAX_INSTANCE_NAME_ATTEMPTS = 50;
+
+/**
+ * Nome de instância **único** para a loja.
+ *
+ * `takenNames` são os nomes já vinculados a outras lojas (o banco também tem
+ * índice único — esta função evita o `409` antes de chegar lá). Se o nome
+ * natural (`<prefixo>-<slug>`) estiver ocupado, tenta `-2`, `-3`… respeitando
+ * `MAX_WHATSAPP_INSTANCE_NAME_LENGTH`.
+ *
+ * Retorna `null` quando não há referência válida ou quando todas as variações
+ * estão ocupadas (nesse caso o Superadmin informa um nome manualmente).
+ */
+export function buildUniqueWhatsappInstanceName(
+  prefix: unknown,
+  reference: unknown,
+  takenNames: Iterable<string>
+): string | null {
+  const base = buildWhatsappInstanceName(prefix, reference);
+  if (!base) return null;
+
+  const taken = new Set<string>();
+  for (const value of takenNames) {
+    const name = normalizeWhatsappInstanceName(value);
+    if (name) taken.add(name.toLowerCase());
+  }
+
+  if (!taken.has(base.toLowerCase())) return base;
+
+  for (let index = 2; index <= MAX_INSTANCE_NAME_ATTEMPTS; index += 1) {
+    const suffix = `-${index}`;
+    const room = MAX_WHATSAPP_INSTANCE_NAME_LENGTH - suffix.length;
+    const stem = base
+      .slice(0, Math.max(1, room))
+      .replace(/[-._]+$/, "");
+
+    const candidate = normalizeWhatsappInstanceName(`${stem}${suffix}`);
+    if (candidate && !taken.has(candidate.toLowerCase())) return candidate;
+  }
+
+  return null;
+}
+
 /** Limite do nome de um modelo (ex.: `gemini-3.8-flash`). */
 export const MAX_AI_MODEL_NAME_LENGTH = 80;
 

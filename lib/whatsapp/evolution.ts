@@ -5,7 +5,10 @@
  * Endpoints usados (Evolution API v2):
  *  - `POST /message/sendText/{instance}`             envia texto
  *  - `GET  /instance/connectionState/{instance}`     estado do número
+ *  - `GET  /instance/fetchInstances?instanceName=`   confere se a instância existe
  *  - `POST /instance/create`                         cria a instância (+ webhook)
+ *  - `POST /webhook/set/{instance}`                  (re)grava o webhook da instância
+ *  - `GET  /webhook/find/{instance}`                 confere o webhook gravado
  *  - `GET  /instance/connect/{instance}`             QR Code / pairing code
  *  - `DELETE /instance/logout/{instance}`            encerra a sessão do número
  *  - `DELETE /instance/delete/{instance}`            remove uma instância órfã
@@ -17,6 +20,15 @@
 
 /** Tempo máximo de cada chamada (a Evolution pode demorar para gerar o QR). */
 const REQUEST_TIMEOUT_MS = 12_000;
+
+/**
+ * Limite do `POST /instance/create`.
+ *
+ * Com `qrcode: true` a v2.3.7 espera 5s fixos pela sessão Baileys
+ * (`delay(5000)`) antes de responder, além do tempo de subir o socket — acima
+ * do timeout padrão de 12s em instalações mais lentas.
+ */
+const INSTANCE_CREATE_TIMEOUT_MS = 45_000;
 
 /** Configuração lida do ambiente (URL sem barra final). */
 export interface EvolutionConfig {
@@ -113,50 +125,131 @@ function readString(
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
+/** Caminho público que recebe os eventos da Evolution (`app/api/webhooks/whatsapp`). */
+const WEBHOOK_PATH = "/api/webhooks/whatsapp";
+
+/**
+ * Domínio oficial usado quando o ambiente não informa outro.
+ *
+ * A instância criada pela plataforma precisa entregar os eventos em uma URL
+ * válida: sem `WHATSAPP_WEBHOOK_URL` nem `NEXT_PUBLIC_APP_URL`/`NEXT_PUBLIC_SITE_URL`
+ * o webhook aponta para cá (nunca criamos instância sem webhook).
+ */
+export const DEFAULT_WHATSAPP_WEBHOOK_BASE_URL = "https://ipepper.com.br";
+
+/** Eventos que a plataforma consome (mensagem recebida pelo número). */
+export const WHATSAPP_WEBHOOK_EVENTS: readonly string[] = ["MESSAGES_UPSERT"];
+
+/**
+ * Bloco `webhook` enviado no `POST /instance/create` e no `POST /webhook/set`.
+ *
+ * Na Evolution v2.3.7 o schema do body (`EventDto`) usa `enabled`, `url`,
+ * `events`, `headers`, `byEvents` e `base64`; a tabela do Prisma grava os dois
+ * últimos como `webhookByEvents`/`webhookBase64` (o `GET /webhook/find` devolve
+ * esses nomes).
+ */
+export interface EvolutionWebhookConfig {
+  enabled: boolean;
+  url: string;
+  /** Webhook por evento (`false` = uma URL só, a do painel). */
+  byEvents: boolean;
+  /** Não envia mídia em base64 (a plataforma só lê texto). */
+  base64: boolean;
+  events: string[];
+  headers?: Record<string, string>;
+}
+
+/** Resultado do `GET /webhook/find/{instance}`. */
+export interface EvolutionWebhookState {
+  ok: boolean;
+  /** `enabled` gravado na instância. */
+  enabled: boolean;
+  /** URL gravada (já com `?token=`, quando configurado). */
+  url: string | null;
+  events: string[];
+  error?: string;
+}
+
+/** Resultado da configuração do webhook de uma instância. */
+export interface EvolutionWebhookResult {
+  ok: boolean;
+  /** `true` quando o `GET /webhook/find` confirmou `enabled` + URL. */
+  verified?: boolean;
+  /** URL enviada (já com `?token=`, quando configurado). */
+  url?: string;
+  events?: string[];
+  error?: string;
+}
+
 /**
  * URL pública que recebe os eventos da Evolution.
  *
- * `WHATSAPP_WEBHOOK_URL` tem prioridade (útil quando a API roda em outro
- * domínio); sem ela usa `NEXT_PUBLIC_APP_URL`/`NEXT_PUBLIC_SITE_URL` + o
- * caminho do webhook. Sem nenhuma das duas a instância é criada sem webhook e o
- * painel continua funcionando (só não chegam mensagens).
+ * Prioridade: `WHATSAPP_WEBHOOK_URL` (usada exatamente como informada — útil
+ * quando a API roda em outro domínio) → `NEXT_PUBLIC_APP_URL` →
+ * `NEXT_PUBLIC_SITE_URL` → `https://ipepper.com.br`. Nos três últimos casos o
+ * caminho `/api/webhooks/whatsapp` é acrescentado, então nenhuma instância fica
+ * sem webhook.
  */
-function getWebhookUrl(): string | null {
+export function getWhatsappWebhookUrl(): string {
   const explicit = (process.env.WHATSAPP_WEBHOOK_URL ?? "").trim();
   if (explicit) return explicit;
 
   const base =
     (process.env.NEXT_PUBLIC_APP_URL ?? process.env.NEXT_PUBLIC_SITE_URL ?? "")
       .trim()
-      .replace(/\/+$/, "");
-  return base ? `${base}/api/webhooks/whatsapp` : null;
+      .replace(/\/+$/, "") || DEFAULT_WHATSAPP_WEBHOOK_BASE_URL;
+
+  return base.endsWith(WEBHOOK_PATH) ? base : `${base}${WEBHOOK_PATH}`;
 }
 
-/** Headers que a Evolution envia nas chamadas do webhook (token opcional). */
-function getWebhookHeaders(): Record<string, string> | null {
+/** Token compartilhado do webhook (`null` quando não configurado). */
+export function getWhatsappWebhookToken(): string | null {
   const token = (process.env.WHATSAPP_WEBHOOK_TOKEN ?? "").trim();
-  return token ? { "x-webhook-token": token } : null;
+  return token || null;
+}
+
+/**
+ * Acrescenta o token na querystring (`?token=...`).
+ *
+ * A rota `/api/webhooks/whatsapp` aceita o token no header (`x-webhook-token`)
+ * ou na URL. Mandar os dois deixa a validação de pé mesmo quando um proxy ou
+ * uma versão da Evolution descarta headers personalizados.
+ */
+function withWebhookToken(url: string, token: string | null): string {
+  if (!token) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set("token", token);
+    return parsed.toString();
+  } catch {
+    // URL personalizada inválida: mantém exatamente o que veio do ambiente.
+    return url;
+  }
+}
+
+/**
+ * Configuração do webhook da plataforma.
+ *
+ * `enabled: true`, uma URL só (`byEvents: false`), sem base64 e apenas
+ * `MESSAGES_UPSERT` — é o mínimo para o atendente receber e responder.
+ */
+export function buildEvolutionWebhookConfig(): EvolutionWebhookConfig {
+  const token = getWhatsappWebhookToken();
+
+  return {
+    enabled: true,
+    url: withWebhookToken(getWhatsappWebhookUrl(), token),
+    byEvents: false,
+    base64: false,
+    events: [...WHATSAPP_WEBHOOK_EVENTS],
+    ...(token ? { headers: { "x-webhook-token": token } } : {}),
+  };
 }
 
 /** Garante `data:image/png;base64,...` (o painel usa direto em `<img src>`). */
 function normalizeQrBase64(value: string | null): string | null {
   if (!value) return null;
   return value.startsWith("data:") ? value : `data:image/png;base64,${value}`;
-}
-
-/** Bloco `webhook` do payload de criação (null quando a URL é desconhecida). */
-function buildWebhookConfig(): Record<string, unknown> | null {
-  const url = getWebhookUrl();
-  if (!url) return null;
-
-  const headers = getWebhookHeaders();
-  return {
-    url,
-    byEvents: false,
-    base64: false,
-    events: ["MESSAGES_UPSERT"],
-    ...(headers ? { headers } : {}),
-  };
 }
 
 /**
@@ -363,6 +456,11 @@ async function requestEvolution(
   }
 }
 
+/** Espera assíncrona usada nas tentativas de webhook/QR. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Remove o sufixo do JID e mantém somente os dígitos do telefone. */
 export function normalizeJidPhone(jidOrPhone: string | null | undefined): string {
   const raw = String(jidOrPhone ?? "").trim();
@@ -494,13 +592,70 @@ export async function fetchEvolutionConnectionState(
 }
 
 /**
- * Cria a instância na Evolution (idempotente do ponto de vista do painel:
- * "já existe" — 403/409 — não é tratado como erro).
+ * Confere se a instância já existe (`GET /instance/fetchInstances?instanceName=`).
  *
- * Usa `POST /instance/create` (Evolution API v2) já com o webhook configurado,
- * então o número conectado passa a entregar `MESSAGES_UPSERT` sem ajuste manual.
- * Instalações antigas (v1) só têm `POST /instance`: o 404 do primeiro endpoint
- * cai no fallback.
+ * Existe para **não** repetir o `POST /instance/create` quando a instância já
+ * está criada: na v2.3.7 o create duplicado gera um `instanceId` novo só em
+ * memória (o banco mantém o antigo) e o `POST /webhook/set` passa a falhar,
+ * porque grava `webhook.instanceId` com o id errado.
+ *
+ * A Evolution responde `404` (`Instance "x" not found`) quando o nome não
+ * existe; `error` volta preenchido apenas quando não foi possível saber.
+ */
+export async function evolutionInstanceExists(
+  instanceName: string
+): Promise<{ exists: boolean; error?: string }> {
+  const config = getEvolutionConfig();
+  if (!config) {
+    return { exists: false, error: "Evolution API não configurada." };
+  }
+
+  const name = String(instanceName ?? "").trim();
+  if (!name) {
+    return { exists: false, error: "Nome da instância do WhatsApp não informado." };
+  }
+
+  const result = await requestEvolution(
+    config,
+    `/instance/fetchInstances?instanceName=${encodeURIComponent(name)}`
+  );
+
+  if (result.status === 404) return { exists: false };
+  if (!result.ok) return { exists: false, error: result.error ?? undefined };
+
+  const record = asRecord(result.data);
+  const list = Array.isArray(result.data)
+    ? result.data
+    : Array.isArray(record?.instances)
+      ? (record?.instances as unknown[])
+      : [];
+
+  const exists = list.some((row) => {
+    const item = asRecord(row);
+    const rowName =
+      readString(item, "name") ??
+      readString(asRecord(item?.instance), "instanceName") ??
+      readString(item, "instanceName");
+    return rowName === name;
+  });
+
+  return { exists };
+}
+
+/**
+ * Cria a instância na Evolution (idempotente do ponto de vista do painel:
+ * "já existe" não é tratado como erro).
+ *
+ * Usa `POST /instance/create` (Evolution API v2) com
+ * `integration: "WHATSAPP-BAILEYS"`, `qrcode: true` e o webhook da plataforma,
+ * então o número conectado passa a entregar `MESSAGES_UPSERT` sem ajuste
+ * manual. Instalações antigas (v1) só têm `POST /instance`: o 404 do primeiro
+ * endpoint cai no fallback.
+ *
+ * O nome é o identificador único da loja (índice único no banco). O caminho
+ * normal passa por `ensureEvolutionInstance`, que confere a existência antes de
+ * criar; ainda assim, nomes repetidos (400/403/409 com "already"/"in use") são
+ * tratados como sucesso, porque a instância já tem tudo o que a loja precisa.
  */
 export async function createEvolutionInstance(
   instanceName: string
@@ -514,23 +669,29 @@ export async function createEvolutionInstance(
     };
   }
 
-  const webhook = buildWebhookConfig();
+  const name = String(instanceName ?? "").trim();
+  if (!name) {
+    return { ok: false, error: "Nome da instância do WhatsApp não informado." };
+  }
+
   const body = JSON.stringify({
-    instanceName,
+    instanceName: name,
     integration: "WHATSAPP-BAILEYS",
     qrcode: true,
-    ...(webhook ? { webhook } : {}),
+    webhook: buildEvolutionWebhookConfig(),
   });
 
   let result = await requestEvolution(config, "/instance/create", {
     method: "POST",
     body,
+    timeoutMs: INSTANCE_CREATE_TIMEOUT_MS,
   });
 
   if (result.status === 404) {
     result = await requestEvolution(config, "/instance", {
       method: "POST",
       body,
+      timeoutMs: INSTANCE_CREATE_TIMEOUT_MS,
     });
   }
 
@@ -553,9 +714,246 @@ export async function createEvolutionInstance(
   return { ok: false, error: result.error ?? undefined };
 }
 
-/** Pede o QR Code (ou pairing code) para conectar o número. */
-export async function fetchEvolutionQrCode(
+/** Lê o `webhook` devolvido pelo `GET /webhook/find/{instance}`. */
+function readWebhookState(data: unknown): EvolutionWebhookState {
+  // A v2.3.7 devolve a linha do Prisma direto (`enabled`, `url`, `events`,
+  // `webhookByEvents`, `webhookBase64`); versões que aninham em `webhook`
+  // também são aceitas.
+  const record = asRecord(asRecord(data)?.webhook) ?? asRecord(data);
+  const events = Array.isArray(record?.events)
+    ? record.events.filter((event): event is string => typeof event === "string")
+    : [];
+
+  return {
+    ok: true,
+    enabled: record?.enabled === true,
+    url: readString(record, "url"),
+    events,
+  };
+}
+
+/** Consulta o webhook gravado na instância (`GET /webhook/find/{instance}`). */
+export async function fetchEvolutionWebhook(
   instanceName: string
+): Promise<EvolutionWebhookState> {
+  const config = getEvolutionConfig();
+  if (!config) {
+    return {
+      ok: false,
+      enabled: false,
+      url: null,
+      events: [],
+      error: "Evolution API não configurada.",
+    };
+  }
+
+  const name = String(instanceName ?? "").trim();
+  if (!name) {
+    return {
+      ok: false,
+      enabled: false,
+      url: null,
+      events: [],
+      error: "Nome da instância do WhatsApp não informado.",
+    };
+  }
+
+  const result = await requestEvolution(
+    config,
+    `/webhook/find/${encodeURIComponent(name)}`
+  );
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      enabled: false,
+      url: null,
+      events: [],
+      error: result.error ?? undefined,
+    };
+  }
+
+  // `GET /webhook/find` devolve `null` quando a instância não tem webhook.
+  if (!asRecord(result.data)) {
+    return {
+      ok: false,
+      enabled: false,
+      url: null,
+      events: [],
+      error: "A instância não tem webhook configurado.",
+    };
+  }
+
+  return readWebhookState(result.data);
+}
+
+/** Tentativas do `POST /webhook/set` enquanto a instância recém-criada sobe. */
+const WEBHOOK_SET_ATTEMPTS = 3;
+
+/** Intervalo entre as tentativas de configuração do webhook. */
+const WEBHOOK_RETRY_DELAY_MS = 800;
+
+/**
+ * (Re)grava e confirma o webhook da instância (`POST /webhook/set/{instance}`).
+ *
+ * O `POST /instance/create` já envia o webhook, mas instâncias antigas (criadas
+ * no Evolution Manager ou antes deste código) continuam com a URL configurada
+ * manualmente — esta chamada é o que garante que TODAS apontem para
+ * `/api/webhooks/whatsapp`. Depois do set a configuração é conferida com
+ * `GET /webhook/find`: um `201` sem `enabled`/URL corretos não é sucesso.
+ *
+ * `404`/`409`/`5xx`/falha de rede são repetidos: logo após o create a instância
+ * pode ainda não estar registrada no monitor da Evolution.
+ */
+export async function configureEvolutionWebhook(
+  instanceName: string
+): Promise<EvolutionWebhookResult> {
+  const config = getEvolutionConfig();
+  if (!config) {
+    return { ok: false, error: "Evolution API não configurada." };
+  }
+
+  const name = String(instanceName ?? "").trim();
+  if (!name) {
+    return { ok: false, error: "Nome da instância do WhatsApp não informado." };
+  }
+
+  const webhook = buildEvolutionWebhookConfig();
+  const body = JSON.stringify({ webhook });
+
+  let lastError: string | null = null;
+
+  for (let attempt = 1; attempt <= WEBHOOK_SET_ATTEMPTS; attempt += 1) {
+    const result = await requestEvolution(
+      config,
+      `/webhook/set/${encodeURIComponent(name)}`,
+      { method: "POST", body }
+    );
+
+    if (result.ok) {
+      const saved = await fetchEvolutionWebhook(name);
+
+      if (!saved.ok) {
+        // O set foi aceito; sem a confirmação não há como garantir a URL, então
+        // o chamador decide (o `connect` segue com o QR e registra no log).
+        console.warn(
+          `[evolution] webhook de ${name} gravado, mas não confirmado: ${
+            saved.error ?? "consulta indisponível"
+          }`
+        );
+        return {
+          ok: true,
+          verified: false,
+          url: webhook.url,
+          events: webhook.events,
+        };
+      }
+
+      if (!saved.enabled || saved.url !== webhook.url) {
+        return {
+          ok: false,
+          verified: false,
+          url: webhook.url,
+          events: webhook.events,
+          error:
+            "A Evolution aceitou o webhook, mas a configuração devolvida não confere (enabled/URL).",
+        };
+      }
+
+      return {
+        ok: true,
+        verified: true,
+        url: webhook.url,
+        events: webhook.events,
+      };
+    }
+
+    lastError = result.error ?? `HTTP ${result.status}`;
+
+    const retryable =
+      result.status === 0 ||
+      result.status === 404 ||
+      result.status === 409 ||
+      result.status >= 500;
+    if (!retryable || attempt === WEBHOOK_SET_ATTEMPTS) break;
+
+    await sleep(WEBHOOK_RETRY_DELAY_MS);
+  }
+
+  return {
+    ok: false,
+    url: webhook.url,
+    events: webhook.events,
+    error: lastError ?? "Falha ao configurar o webhook da instância.",
+  };
+}
+
+/** Resultado de "garantir a instância": criação + webhook configurado. */
+export interface EvolutionInstanceSetup extends EvolutionInstanceResult {
+  /** Estado do webhook (ausente quando o create falhou). */
+  webhook?: EvolutionWebhookResult;
+}
+
+/**
+ * Garante a instância e o webhook dela em uma única chamada.
+ *
+ * 1. `GET /instance/fetchInstances` para saber se o nome já existe (create
+ *    duplicado na v2.3.7 deixa o `instanceId` de memória diferente do banco);
+ * 2. `POST /instance/create` apenas quando necessário (idempotente: 400/403/409
+ *    com "já existe" também é tratado como sucesso) com
+ *    `integration: "WHATSAPP-BAILEYS"`, `qrcode: true` e o bloco `webhook`;
+ * 3. `POST /webhook/set/{instance}` + `GET /webhook/find/{instance}` para
+ *    confirmar `enabled: true`, URL da plataforma e `MESSAGES_UPSERT` — inclusive
+ *    quando a instância já existia.
+ *
+ * Falha do webhook não invalida a criação (o QR ainda precisa aparecer), mas
+ * volta em `webhook` para o chamador registrar/avisar.
+ */
+export async function ensureEvolutionInstance(
+  instanceName: string
+): Promise<EvolutionInstanceSetup> {
+  // Instância já criada → não repete o create (ver `evolutionInstanceExists`).
+  const known = await evolutionInstanceExists(instanceName);
+  if (known.error) {
+    console.warn(
+      `[evolution] não foi possível conferir a instância ${instanceName}: ${known.error}`
+    );
+  }
+
+  const created: EvolutionInstanceResult =
+    known.exists && !known.error
+      ? { ok: true, alreadyExists: true }
+      : await createEvolutionInstance(instanceName);
+
+  if (!created.ok) return created;
+
+  const webhook = await configureEvolutionWebhook(instanceName);
+
+  if (!webhook.ok) {
+    console.error(
+      `[evolution] webhook da instância ${instanceName} não configurado: ${
+        webhook.error ?? "erro desconhecido"
+      }`
+    );
+  }
+
+  return { ...created, webhook };
+}
+
+/**
+ * Pede o QR Code (ou pairing code) para conectar o número.
+ *
+ * `retries`/`retryDelayMs` existem porque a instância recém-criada pode
+ * responder `404`/`500` no `/instance/connect` por alguns instantes (o create
+ * ainda está subindo a sessão). O padrão continua sendo uma única tentativa.
+ *
+ * A v2.3.7 NÃO usa status HTTP no `/instance/connect`: o controller captura a
+ * exceção e responde `200` com `{ error: true, message }`. Por isso o corpo
+ * também é inspecionado — antes esse caso voltava como "sem QR e sem erro".
+ */
+export async function fetchEvolutionQrCode(
+  instanceName: string,
+  options: { retries?: number; retryDelayMs?: number } = {}
 ): Promise<EvolutionQrCode & { error?: string }> {
   const config = getEvolutionConfig();
   if (!config) {
@@ -567,21 +965,58 @@ export async function fetchEvolutionQrCode(
     };
   }
 
-  const result = await requestEvolution(
-    config,
-    `/instance/connect/${encodeURIComponent(instanceName)}`
-  );
+  const retries = Math.max(0, Math.trunc(options.retries ?? 0));
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 800);
+  const empty = {
+    base64: null,
+    code: null,
+    pairingCode: null,
+  } as const;
 
-  if (!result.ok) {
-    return {
-      base64: null,
-      code: null,
-      pairingCode: null,
-      error: result.error ?? undefined,
-    };
+  let lastError: string | null = null;
+
+  for (let attempt = 0; ; attempt += 1) {
+    const result = await requestEvolution(
+      config,
+      `/instance/connect/${encodeURIComponent(instanceName)}`
+    );
+
+    if (result.ok) {
+      const record = asRecord(result.data);
+
+      if (record?.error !== true) {
+        const qr = readQrCode(result.data);
+        if (qr.base64 || qr.code || qr.pairingCode) return qr;
+
+        // Sem QR e sem erro: o número pode já estar conectado (a v2 devolve o
+        // `connectionState` nesse caso) ou o código ainda está sendo gerado.
+        lastError = "A Evolution ainda não devolveu o QR Code da instância.";
+        if (attempt >= retries) return { ...qr, error: lastError };
+      } else {
+        lastError =
+          readString(record, "message") ??
+          "A Evolution recusou a conexão da instância.";
+        if (attempt >= retries) return { ...empty, error: lastError };
+      }
+
+      await sleep(retryDelayMs);
+      continue;
+    }
+
+    lastError = result.error ?? `HTTP ${result.status}`;
+
+    const retryable =
+      result.status === 0 ||
+      result.status === 404 ||
+      result.status === 422 ||
+      result.status >= 500;
+
+    if (!retryable || attempt >= retries) {
+      return { ...empty, error: lastError };
+    }
+
+    await sleep(retryDelayMs);
   }
-
-  return readQrCode(result.data);
 }
 
 /**
