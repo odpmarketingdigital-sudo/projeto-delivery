@@ -50,6 +50,32 @@ async function nextSortOrder(establishmentId: string): Promise<number> {
 }
 
 /**
+ * Verifica se a imagem informada ainda é usada por outro produto da loja.
+ *
+ * A duplicação de produto (`POST /api/products/duplicate`) reaproveita a URL da
+ * imagem original; apagar o arquivo do bucket ao excluir ou trocar a imagem de
+ * uma das cópias quebraria a imagem das demais. Nesse caso o arquivo é
+ * preservado.
+ */
+async function isProductImageShared(
+  establishmentId: string,
+  imageUrl: string,
+  excludeProductId: string
+): Promise<boolean> {
+  if (!imageUrl) return false;
+
+  const adminClient = createAdminClient();
+  const { count } = await adminClient
+    .from("products")
+    .select("id", { count: "exact", head: true })
+    .eq("establishment_id", establishmentId)
+    .eq("image_url", imageUrl)
+    .neq("id", excludeProductId);
+
+  return (count ?? 0) > 0;
+}
+
+/**
  * GET /api/products?establishment_id=xxx
  */
 export async function GET(request: Request) {
@@ -495,11 +521,19 @@ export async function PUT(request: Request) {
     );
   }
 
-  // Se a imagem foi alterada, remove a antiga do bucket para evitar órfãos.
+  // Se a imagem foi alterada, remove a antiga do bucket para evitar órfãos —
+  // exceto quando outro produto (ex.: uma cópia) ainda usa a mesma URL.
   const newImageUrl = body.image_url?.trim();
   const oldImageUrl = existing.image_url ?? undefined;
   if (newImageUrl !== undefined && newImageUrl !== oldImageUrl) {
-    await deleteProductImageFromStorage(oldImageUrl);
+    const sharedImage = await isProductImageShared(
+      existing.establishment_id,
+      oldImageUrl ?? "",
+      id
+    );
+    if (!sharedImage) {
+      await deleteProductImageFromStorage(oldImageUrl);
+    }
   }
 
   return NextResponse.json(
@@ -563,8 +597,16 @@ export async function DELETE(request: Request) {
     );
   }
 
-  // 1. Remove a imagem do bucket `products` (evita arquivos órfãos).
-  await deleteProductImageFromStorage(existing.image_url ?? undefined);
+  // 1. Remove a imagem do bucket `products` (evita arquivos órfãos) — exceto
+  //    quando a mesma URL ainda é usada por outro produto (duplicado/cópia).
+  const sharedImage = await isProductImageShared(
+    existing.establishment_id,
+    existing.image_url ?? "",
+    id
+  );
+  if (!sharedImage) {
+    await deleteProductImageFromStorage(existing.image_url ?? undefined);
+  }
 
   // 2. Remove o registro do banco de dados.
   const { error: deleteError } = await adminClient

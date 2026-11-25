@@ -88,6 +88,7 @@ Todas exigem sessão autenticada e autorização por estabelecimento
 | POST   | `/api/products`     | Cria um produto (`admin` usa o próprio estabelecimento).|
 | PUT    | `/api/products`     | Atualiza dados e/ou `is_active` (pausar/retomar).      |
 | DELETE | `/api/products`     | Exclui um produto.                                     |
+| POST   | `/api/products/duplicate` | Duplica um produto (`{ id }`) com o nome "`(Cópia)`", incluindo grupos de opcionais e adicionais. |
 | GET    | `/api/categories?establishment_id=xxx` | Lista categorias.                     |
 | POST   | `/api/categories`   | Cria uma categoria (posição automática no fim).        |
 | PUT    | `/api/categories`   | Renomeia/pausa OU reordena em lote (`{ order: [...] }`).|
@@ -101,6 +102,15 @@ Todas exigem sessão autenticada e autorização por estabelecimento
 > `stock_quantity` (inteiro ≥ 0). Com `track_stock = false`, o produto tem
 > estoque ilimitado e a quantidade é gravada como 0. Requer a migração
 > `20261110000008_add_stock_to_products.sql`.
+>
+> **Duplicar produto:** o botão **Duplicar** da lista chama
+> `POST /api/products/duplicate` com `{ id }`. A cópia pertence ao mesmo
+> estabelecimento, recebe o nome `<original> (Cópia)` (ou `(Cópia 2)`,
+> `(Cópia 3)`… quando o nome já existe), vai para o fim da ordenação e copia
+> descrição, preço, categoria, status, estoque, `allow_half_half`, imagem,
+> grupos de opcionais e adicionais — nunca `id`, `created_at` ou `updated_at`.
+> Ao excluir ou trocar a imagem de uma das cópias, o arquivo no bucket é
+> preservado enquanto outro produto usar a mesma URL.
 >
 > **Meio a meio:** `POST`/`PUT /api/products` também aceitam `allow_half_half`
 > (boolean). No `POST /api/orders`, o item pode ir sem `halfHalfFlavorIds`

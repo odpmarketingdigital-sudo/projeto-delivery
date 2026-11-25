@@ -32,10 +32,15 @@ import { LogoutButton } from "@/app/components/LogoutButton";
  *
  * A navegação por papel é a mesma do <AdminHeader> anterior:
  *  - admin de loja → Pedidos, Dashboard, Clientes, Cupons, Atendente IA,
- *    Produtos, Configurações e Assinatura;
+ *    Cardápio, Configurações e Assinatura;
  *  - super_admin → Dashboard SaaS, Assinantes, Cupons de Assinatura,
  *    Atendente IA (configuração global) e Preço do Plano (o super admin não
  *    opera loja).
+ *
+ * O item de menu "Cardápio" continua apontando para `/painel/produtos` (rota,
+ * `PanelPage` e links existentes são preservados); apenas o rótulo visível
+ * mudou, alinhado ao nome usado nas telas (`Cardápio do Estabelecimento`) sem
+ * quebrar URLs, favoritos ou deep links já divulgados.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -181,7 +186,7 @@ const STORE_NAV_ITEMS: NavItem[] = [
   {
     page: "produtos",
     href: "/painel/produtos",
-    label: "Produtos",
+    label: "Cardápio",
     icon: "products",
   },
   {

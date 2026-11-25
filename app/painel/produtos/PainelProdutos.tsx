@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Category, MenuAddon, MenuAddonGroup, MenuData, MenuProduct } from "@/lib/types";
 import { compareByOrder } from "@/lib/menuOrder";
 import { useEstablishment } from "./useEstablishment";
@@ -67,6 +67,17 @@ export function PainelProdutos() {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [addonsTarget, setAddonsTarget] = useState<MenuProduct | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MenuProduct | null>(null);
+  /** Produto com duplicação em andamento (mostra spinner e bloqueia cliques). */
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  /**
+   * Trava síncrona contra duplo clique: `duplicatingId` só reflete no próximo
+   * render, então dois cliques no mesmo tick passariam pela checagem de estado
+   * e criariam duas cópias.
+   */
+  const isDuplicatingRef = useRef(false);
+  /** Aviso de sucesso (some sozinho depois de alguns segundos). */
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
   /** Carrega categorias e produtos do estabelecimento selecionado. */
   const fetchMenu = useCallback(async () => {
     if (!establishmentId) return;
@@ -221,6 +232,73 @@ export function PainelProdutos() {
     }
   }, []);
 
+  /**
+   * Duplica um produto (POST /api/products/duplicate).
+   *
+   * O servidor copia o item — nome com o sufixo "(Cópia)", preço, categoria,
+   * descrição, status, estoque, `allow_half_half` e imagem — e também os
+   * grupos de opcionais/adicionais do original. Depois de duplicar, a lista é
+   * recarregada para refletir o novo item e os seus opcionais.
+   */
+  const handleDuplicate = useCallback(
+    async (product: MenuProduct) => {
+      if (isDuplicatingRef.current) return;
+      isDuplicatingRef.current = true;
+      setDuplicatingId(product.id);
+      setMenuError(null);
+      setSuccessMessage(null);
+      try {
+        const res = await fetch("/api/products/duplicate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: product.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          product?: MenuProduct;
+          addons_copied?: number;
+          addon_groups_copied?: number;
+          warnings?: string[];
+        };
+        if (!res.ok) {
+          throw new Error(data.error ?? "Falha ao duplicar o produto.");
+        }
+
+        const copyName = data.product?.name ?? `${product.name} (Cópia)`;
+        const copiedOptionals =
+          (data.addon_groups_copied ?? 0) + (data.addons_copied ?? 0);
+        const warningNote =
+          (data.warnings?.length ?? 0) > 0
+            ? " Atenção: parte dos opcionais não pôde ser copiada."
+            : "";
+        setSuccessMessage(
+          copiedOptionals > 0
+            ? `Produto duplicado: ${copyName} (com ${copiedOptionals} ${
+                copiedOptionals === 1 ? "opcional copiado" : "opcionais copiados"
+              }).${warningNote}`
+            : `Produto duplicado: ${copyName}.${warningNote}`
+        );
+
+        // Recarrega para trazer a cópia (e os opcionais copiados) do servidor.
+        await fetchMenu();
+      } catch (err) {
+        setMenuError(err instanceof Error ? err.message : "Erro inesperado.");
+      } finally {
+        isDuplicatingRef.current = false;
+        setDuplicatingId(null);
+      }
+    },
+    [fetchMenu]
+  );
+
+  // Some com o aviso de sucesso depois de alguns segundos (o usuário também
+  // pode fechá-lo manualmente no banner).
+  useEffect(() => {
+    if (!successMessage) return;
+    const timer = setTimeout(() => setSuccessMessage(null), 6000);
+    return () => clearTimeout(timer);
+  }, [successMessage]);
+
   return (
     <div className="flex flex-1 flex-col">
       <AdminHeader establishmentId={establishmentId} isSuperAdmin={isSuperAdmin} />
@@ -337,6 +415,27 @@ export function PainelProdutos() {
               className="shrink-0 rounded-lg border border-red-200 px-3 py-1 text-xs font-semibold text-red-600 transition hover:bg-red-100"
             >
               Tentar novamente
+            </button>
+          </div>
+        )}
+
+        {/* Sucesso (ex.: produto duplicado) */}
+        {successMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3"
+          >
+            <p className="text-sm font-medium text-emerald-700">
+              {successMessage}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSuccessMessage(null)}
+              aria-label="Fechar aviso"
+              className="shrink-0 rounded-lg border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+            >
+              Fechar
             </button>
           </div>
         )}
@@ -460,6 +559,8 @@ export function PainelProdutos() {
                       addonsCount={addons.filter(
                         (a) => a.product_id === product.id && a.is_active
                       ).length}
+                      isDuplicating={duplicatingId === product.id}
+                      onDuplicate={() => void handleDuplicate(product)}
                       onEdit={() => openEdit(product)}
                       onAddons={() => openAddons(product)}
                       onDelete={() => openDelete(product)}
@@ -502,11 +603,11 @@ export function PainelProdutos() {
                       onToggle={(next) => void handleToggleActive(product, next)}
                     />
                   </div>
-                  <div className="mt-3 flex items-center gap-2 border-t border-slate-200 pt-3">
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-200 pt-3">
                     <button
                       type="button"
                       onClick={() => openAddons(product)}
-                      className="flex-1 rounded-lg border border-slate-300 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
+                      className="w-full rounded-lg border border-slate-300 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
                     >
                       Adicionais
                       {addons.filter((a) => a.product_id === product.id && a.is_active)
@@ -522,15 +623,35 @@ export function PainelProdutos() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => void handleDuplicate(product)}
+                      disabled={duplicatingId === product.id}
+                      aria-busy={duplicatingId === product.id || undefined}
+                      aria-label={`Duplicar ${product.name}`}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {duplicatingId === product.id ? (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600"
+                          />
+                          Duplicando...
+                        </>
+                      ) : (
+                        "Duplicar"
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEdit(product)}
-                      className="flex-1 rounded-lg border border-slate-300 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
+                      className="w-full rounded-lg border border-slate-300 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
                     >
                       Editar
                     </button>
                     <button
                       type="button"
                       onClick={() => openDelete(product)}
-                      className="flex-1 rounded-lg border border-red-200 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                      className="w-full rounded-lg border border-red-200 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50"
                     >
                       Excluir
                     </button>
@@ -645,16 +766,23 @@ function ActiveToggle({
   );
 }
 
-/** Ícone de ação compacto (editar/excluir) usado nas linhas da tabela. */
+/**
+ * Ícone de ação compacto (duplicar/editar/excluir) usado nas linhas da tabela.
+ * `busy` troca o ícone por um spinner e bloqueia cliques enquanto a ação roda.
+ */
 function ActionIcon({
   label,
   onClick,
   danger,
+  busy = false,
+  disabled = false,
   children,
 }: {
   label: string;
   onClick: () => void;
   danger?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -663,25 +791,36 @@ function ActionIcon({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`rounded-lg p-2 transition ${
+      aria-busy={busy || undefined}
+      disabled={disabled || busy}
+      className={`rounded-lg p-2 transition disabled:cursor-not-allowed disabled:opacity-50 ${
         danger
           ? "text-red-600 hover:bg-red-50"
           : "text-slate-600 hover:bg-slate-200 hover:text-slate-800"
       }`}
     >
-      {children}
+      {busy ? (
+        <span
+          aria-hidden="true"
+          className="block h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600"
+        />
+      ) : (
+        children
+      )}
     </button>
   );
 }
 
 /**
  * Linha da tabela de produtos (desktop): foto, nome, categoria, preço,
- * toggle de status e ações (editar/excluir).
+ * toggle de status e ações (duplicar/editar/excluir).
  */
 function ProductRow({
   product,
   categoryName,
   addonsCount,
+  isDuplicating,
+  onDuplicate,
   onEdit,
   onAddons,
   onDelete,
@@ -691,6 +830,9 @@ function ProductRow({
   categoryName: string;
   /** Quantidade de adicionais ativos do produto (badge no botão). */
   addonsCount: number;
+  /** true = duplicação deste produto em andamento. */
+  isDuplicating: boolean;
+  onDuplicate: () => void;
   onEdit: () => void;
   onAddons: () => void;
   onDelete: () => void;
@@ -745,6 +887,28 @@ function ProductRow({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
               </svg>
             </span>
+          </ActionIcon>
+          <ActionIcon
+            label={`Duplicar ${product.name}`}
+            onClick={onDuplicate}
+            busy={isDuplicating}
+            disabled={isDuplicating}
+          >
+            <svg
+              aria-hidden="true"
+              className="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <rect x="9" y="9" width="11" height="11" rx="2" />
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"
+              />
+            </svg>
           </ActionIcon>
           <ActionIcon label={`Editar ${product.name}`} onClick={onEdit}>
             <svg
