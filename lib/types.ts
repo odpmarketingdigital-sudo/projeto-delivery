@@ -628,7 +628,32 @@ export interface MenuData {
 }
 
 /**
- * Produto extraído de um cardápio (PDF/imagem) pela IA (Gemini).
+ * Opcional/adicional extraído de um cardápio pela IA.
+ * Usado apenas na revisão do painel — a gravação em `public.addons` acontece
+ * em lote via `POST /api/ai/import-menu/save`.
+ */
+export interface ImportedMenuAddon {
+  name: string;
+  /** Preço adicional em reais (ex.: 5). 0 = gratuito. */
+  price: number;
+}
+
+/**
+ * Grupo de opcionais extraído de um cardápio pela IA (ex.: "Borda",
+ * "Escolha 3 acompanhamentos"). Vira uma linha em `public.addon_groups`.
+ */
+export interface ImportedMenuAddonGroup {
+  name: string;
+  description: string;
+  /** true = o cliente precisa escolher ao menos `min_selectors` itens. */
+  is_required: boolean;
+  min_selectors: number;
+  max_selectors: number;
+  addons: ImportedMenuAddon[];
+}
+
+/**
+ * Produto extraído do texto de um cardápio pela IA (DeepSeek).
  * Usado apenas na revisão do painel — antes de gravar em lote em
  * `public.products` via `POST /api/ai/import-menu/save`.
  */
@@ -637,6 +662,10 @@ export interface ImportedMenuProduct {
   description: string;
   /** Preço em reais (ex.: 29.9). 0 quando o preço está ausente/ilegível. */
   price: number;
+  /** true = sabor que pode ser vendido inteiro ou meio a meio. */
+  allow_half_half: boolean;
+  /** Grupos de opcionais/adicionais do produto (vazio quando não houver). */
+  addon_groups: ImportedMenuAddonGroup[];
 }
 
 /** Categoria extraída de um cardápio pela IA (ver `ImportedMenu`). */
@@ -646,8 +675,8 @@ export interface ImportedMenuCategory {
 }
 
 /**
- * Payload do Structured Output devolvido por `POST /api/ai/import-menu`.
- * O Gemini é instruído a responder exatamente neste formato.
+ * Payload JSON devolvido por `POST /api/ai/import-menu`.
+ * O DeepSeek é instruído a responder exatamente neste formato.
  */
 export interface ImportedMenu {
   categories: ImportedMenuCategory[];

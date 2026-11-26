@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import {
-  extractMenuFromFile,
+  extractMenuFromText,
   MenuImportError,
-  MENU_IMPORT_MAX_BYTES,
-  resolveMenuFileMimeType,
+  MENU_IMPORT_MAX_CHARS,
 } from "@/lib/ai/menuImport";
 import {
   canManageEstablishment,
@@ -12,16 +11,17 @@ import {
 } from "@/lib/supabase/menuGuard";
 
 /**
- * A chamada ao Gemini pode levar dezenas de segundos em PDFs grandes; este
- * limite evita que a função seja interrompida antes da resposta (Vercel/Next).
+ * A chamada ao DeepSeek pode levar dezenas de segundos em cardápios grandes;
+ * este limite evita que a função seja interrompida antes da resposta
+ * (Vercel/Next). O timeout interno do cliente é menor (50s).
  */
 export const maxDuration = 60;
 
 /**
  * POST /api/ai/import-menu
  *
- * Recebe um PDF/imagem do cardápio via `multipart/form-data` (campo `file`),
- * valida tipo/tamanho, envia ao Gemini (Structured Output) e devolve as
+ * Recebe o TEXTO do cardápio em JSON (`{ text, establishment_id? }`), valida a
+ * sessão/permissão, envia ao DeepSeek (`deepseek-chat`, JSON mode) e devolve as
  * categorias/produtos extraídos para revisão no painel — nada é gravado aqui.
  *
  * Um `admin` pode enviar apenas o próprio cardápio; `super_admin` precisa
@@ -31,30 +31,47 @@ export async function POST(request: Request) {
   const guard = await requireMenuAccess();
   if (!guard.ok) return guard.response;
 
-  let form: FormData;
+  let body: unknown;
   try {
-    form = await request.formData();
+    body = await request.json();
   } catch {
     return NextResponse.json(
       {
         error:
-          "Envie o cardápio como multipart/form-data com o arquivo no campo `file`.",
+          "Envie o cardápio em JSON com o texto no campo `text` (Content-Type: application/json).",
       },
       { status: 400 },
     );
   }
 
-  const file = form.get("file");
-  if (!(file instanceof File)) {
+  if (!body || typeof body !== "object") {
     return NextResponse.json(
-      { error: "Selecione um arquivo de cardápio (PDF, PNG ou JPG)." },
+      { error: "Corpo da requisição inválido." },
       { status: 400 },
     );
   }
 
-  const requestedIdValue = form.get("establishment_id");
+  const payload = body as { text?: unknown; establishment_id?: unknown };
+  const text = typeof payload.text === "string" ? payload.text : "";
+  if (!text.trim()) {
+    return NextResponse.json(
+      { error: "Cole o texto do cardápio para a IA analisar." },
+      { status: 400 },
+    );
+  }
+  if (text.length > MENU_IMPORT_MAX_CHARS) {
+    return NextResponse.json(
+      {
+        error: `O texto é muito grande. Envie no máximo ${MENU_IMPORT_MAX_CHARS.toLocaleString("pt-BR")} caracteres.`,
+      },
+      { status: 413 },
+    );
+  }
+
   const requestedId =
-    typeof requestedIdValue === "string" ? requestedIdValue.trim() : null;
+    typeof payload.establishment_id === "string"
+      ? payload.establishment_id.trim()
+      : null;
 
   const resolved = await resolveMenuEstablishment(
     guard.user.id,
@@ -75,32 +92,8 @@ export async function POST(request: Request) {
     );
   }
 
-  if (file.size === 0) {
-    return NextResponse.json(
-      { error: "O arquivo enviado está vazio." },
-      { status: 400 },
-    );
-  }
-  if (file.size > MENU_IMPORT_MAX_BYTES) {
-    return NextResponse.json(
-      {
-        error:
-          "O arquivo é muito grande. Envie um PDF ou imagem de até 10 MB.",
-      },
-      { status: 413 },
-    );
-  }
-
-  const mimeType = resolveMenuFileMimeType(file);
-  if (!mimeType) {
-    return NextResponse.json(
-      { error: "Formato não suportado. Envie um PDF, PNG ou JPG." },
-      { status: 415 },
-    );
-  }
-
   try {
-    const menu = await extractMenuFromFile(file, mimeType);
+    const menu = await extractMenuFromText(text);
     return NextResponse.json(
       { menu, establishment_id: resolved.id },
       { status: 200 },

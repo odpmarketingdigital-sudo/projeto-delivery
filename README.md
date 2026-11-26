@@ -363,53 +363,51 @@ Migração relacionada: `20261110000024_add_delivery_distance_to_orders.sql`
 `delivery_distance_source` em `orders`; sem ela o pedido é gravado normalmente,
 apenas sem esses campos).
 
-## Importar cardápio com IA (Google Gemini)
+## Importar cardápio com IA (DeepSeek)
 
-> **⚠️ Desativada temporariamente:** a chave `GEMINI_API_KEY` está sem créditos,
-> então o botão **Importar com IA** e o modal não são renderizados no painel. O
-> controle é a constante `MENU_AI_IMPORT_ENABLED` em
-> [`app/painel/produtos/PainelProdutos.tsx`](app/painel/produtos/PainelProdutos.tsx)
-> (`false` = oculto). As rotas, o modal e o restante do fluxo continuam no
-> código e voltam a funcionar ao trocar a constante para `true`; nada mais
-> precisa ser alterado. O cadastro manual de categorias, produtos e preços não
-> é afetado.
+Em **Painel → Cardápio**, o botão **Importar com IA** abre um modal em que você
+cola o texto do cardápio (lista do WhatsApp, conteúdo de PDF copiado, texto do
+site etc.) ou carrega um arquivo `.txt` local. O fluxo tem etapas sempre com
+revisão humana:
 
-Em **Painel → Cardápio**, o botão **Importar com IA** abre o envio de um PDF ou
-foto do cardápio atual. O fluxo tem duas etapas, sempre com revisão humana:
+1. **Texto** — `ImportMenuModal.tsx` exige de 40 a 30.000 caracteres e permite
+   carregar um `.txt` de até 1 MB (lido no navegador, sem upload de binários);
+2. **Extração** — o modal envia `{ text, establishment_id? }` em JSON para
+   `POST /api/ai/import-menu`. A rota valida a sessão/permissão
+   (`requireMenuAccess`, `resolveMenuEstablishment`, `canManageEstablishment`),
+   chama a DeepSeek (`deepseek-chat`, `json_object`, temperatura baixa) e devolve
+   `{ menu, establishment_id }`. O prompt, a sanitização (limites de
+   categorias/produtos/adicionais, preços numéricos, nomes normalizados) e o
+   mapeamento de erros (`402` saldo, `401/403` chave, `429` limite de uso,
+   `400/422` resposta inválida, `504` timeout, `502` falha) vivem em
+   [`lib/ai/menuImport.ts`](lib/ai/menuImport.ts). **Tudo é extraído em uma única
+   chamada**: categorias, produtos, `allow_half_half` e grupos de opcionais
+   (`is_required`, `min_selectors`, `max_selectors` e adicionais);
+3. **Revisão** — a prévia mostra categorias, produtos (nome, descrição e preço
+   com máscara BRL via [`lib/currency.ts`](lib/currency.ts), checkbox **meio a
+   meio**) e os grupos de opcionais com seus adicionais. Todos os campos são
+   editáveis; linhas vazias são descartadas e nomes/preços inválidos bloqueiam o
+   salvamento;
+4. **Gravação em lote** — `POST /api/ai/import-menu/save` reaproveita categorias
+   do estabelecimento com o mesmo nome (comparação sem caixa/espaços), cria as
+   demais com `position`/`sort_order` (detectado automaticamente conforme a
+   migração aplicada) e insere os produtos na mesma coluna de ordenação,
+   continuando a numeração existente. Em seguida cria os grupos de opcionais e
+   seus adicionais. Se a inserção de produtos falhar, as categorias criadas na
+   mesma chamada são removidas (rollback manual) e a API responde erro. Falhas
+   ao criar opcionais não desfazem os produtos: voltam em `warnings` e o painel
+   orienta o ajuste manual. A resposta traz `{ created, warnings }`.
 
-1. **Upload** — `ImportMenuModal.tsx` aceita PDF, PNG e JPG de até 10 MB
-   (mesmo limite da rota) e envia o arquivo por `multipart/form-data` para
-   `POST /api/ai/import-menu`;
-2. **Extração** — a rota valida a sessão/permissão (`requireMenuAccess`,
-   `resolveMenuEstablishment`, `canManageEstablishment`), envia o arquivo ao
-   Gemini (`@google/genai`, padrão `gemini-3.8-flash`) via `inlineData` com
-   **Structured Output** (`responseMimeType: "application/json"` +
-   `responseSchema`) e devolve `{ menu, establishment_id }`. O prompt e o
-   schema vivem em [`lib/ai/menuImport.ts`](lib/ai/menuImport.ts), junto da
-   sanitização (limites de categorias/produtos, preço `number`, nome
-   normalizado) e do mapeamento de erros (`429` cota, `401` chave inválida,
-   `400` arquivo ilegível);
-3. **Revisão** — o modal mostra categorias e produtos em campos editáveis
-   (nome, descrição e preço com máscara BRL via [`lib/currency.ts`](lib/currency.ts)),
-   permite remover linhas e bloqueia o salvamento com nome/preço inválido;
-4. **Gravação em lote** — `POST /api/ai/import-menu/save` reaproveita
-   categorias do estabelecimento com o mesmo nome (comparação sem
-   caixa/espaços), cria as demais com `position`/`sort_order` (detectado
-   automaticamente conforme a migração aplicada) e insere os produtos na mesma
-   coluna de ordenação, continuando a numeração existente. Se a inserção de
-   produtos falhar, as categorias criadas na mesma chamada são removidas
-   (rollback manual) e a API responde erro.
+Variáveis de ambiente: `DEEPSEEK_API_KEY` (secreta, só no servidor) e
+`DEEPSEEK_MODEL` (opcional, padrão `deepseek-chat`). Sem a chave a rota responde
+**500** com `"A variável de ambiente DEEPSEEK_API_KEY não está configurada no
+servidor."` — o cadastro manual continua funcionando normalmente.
 
-Variáveis de ambiente: `GEMINI_API_KEY` (secreta, só no servidor) e
-`GEMINI_MODEL` (opcional, padrão `gemini-3.8-flash`). Sem a chave a rota
-responde **500** com `"A variável de ambiente GEMINI_API_KEY não está
-configurada no servidor."` — o cadastro manual continua funcionando normalmente.
-
-> **Limites de hospedagem:** a rota declara `maxDuration = 60` porque a leitura
-> do arquivo pode levar dezenas de segundos. O upload aceita até 10 MB
-> (`MENU_IMPORT_MAX_BYTES`), mas plataformas serverless impõem teto próprio ao
-> corpo da requisição (na Vercel, ~4,5 MB) — acima disso a importação falha
-> antes de chegar ao código; nesse caso envie um PDF/foto menor.
+> **Limites de hospedagem:** a rota declara `maxDuration = 60` porque a análise
+> pode levar dezenas de segundos (o cliente aborta em 50s). O texto é enviado no
+> corpo JSON, então o teto de payload da plataforma serverless (na Vercel,
+> ~4,5 MB) não é um problema: o limite real é de 30.000 caracteres, validado no
+> modal e na rota.
 
 ## Arquitetura de permissões: Superadmin × Estabelecimento
 

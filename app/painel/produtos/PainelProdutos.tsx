@@ -19,15 +19,12 @@ function formatBRL(value: number): string {
 /**
  * Liga/desliga a importação de cardápio por IA no painel de produtos.
  *
- * Está em `false` temporariamente porque a chave da API (`GEMINI_API_KEY`) está
- * sem créditos. Com `false`, o botão "Importar com IA" e o `ImportMenuModal`
- * simplesmente não são renderizados — nenhuma requisição para
- * `/api/ai/import-menu` é disparada. O cadastro manual de categorias, produtos
- * e preços continua funcionando normalmente.
- *
- * Para reativar, basta trocar para `true` quando houver créditos novamente.
+ * O recurso usa a API DeepSeek no servidor (`DEEPSEEK_API_KEY`). Enquanto a
+ * chave não estiver configurada, a rota responde erro amigável e o cadastro
+ * manual continua funcionando. Com `false`, o botão "Importar com IA" e o
+ * `ImportMenuModal` não são renderizados.
  */
-const MENU_AI_IMPORT_ENABLED: boolean = false;
+const MENU_AI_IMPORT_ENABLED: boolean = true;
 
 /**
  * Conteúdo interativo da Gestão de Cardápio/Produtos (Client Component).
