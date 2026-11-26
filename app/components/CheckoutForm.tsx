@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCart, type CartDeliveryAddress } from "@/context/CartContext";
 import type { StorefrontMenu } from "@/lib/types";
 import { halfHalfFlavorsLabel, withHalfHalfLabel } from "@/lib/halfHalf";
+import { getProductImageUrl } from "@/lib/products/productImage";
 import { describeNextOpening, isStoreOpen } from "@/lib/openingHours";
 import { formatCep, formatTravelDuration, parseCep, type DeliveryQuote } from "@/lib/delivery";
 import {
@@ -1211,7 +1212,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
           typeof item.itemTotalPrice === "number"
             ? item.itemTotalPrice
             : unit * item.quantidade;
-        return { item, unit, lineTotal };
+        // Miniatura do resumo: foto do snapshot ou ilustração padrão resolvida
+        // pela categoria/nome do produto (fallback apenas visual).
+        const imageSrc = getProductImageUrl({
+          imageUrl: item.imageUrl,
+          categoryName: item.categoryName,
+          productName: item.productName,
+        });
+        return { item, unit, lineTotal, imageSrc };
       }),
     [checkoutItems]
   );
@@ -2746,13 +2754,13 @@ export function CheckoutForm({ slug }: { slug?: string }) {
             </h2>
 
             <ul className="mt-4 flex flex-col gap-3">
-              {lines.map(({ item, lineTotal, unit }) => (
+              {lines.map(({ item, lineTotal, unit, imageSrc }) => (
                 <li key={item.id} className="flex items-start gap-3">
                   <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-gray-100 dark:bg-gray-700/60">
-                    {item.imageUrl && (
+                    {imageSrc && (
                       /* eslint-disable-next-line @next/next/no-img-element */
                       <img
-                        src={item.imageUrl}
+                        src={imageSrc}
                         alt={item.productName ?? "Item"}
                         width={56}
                         height={56}

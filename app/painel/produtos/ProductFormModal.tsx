@@ -62,7 +62,8 @@ function toFormState(editing: MenuProduct | null): FormState {
     category_id: editing.category_id ?? "",
     description: editing.description,
     price: formatCurrencyValue(editing.price),
-    image_url: editing.image_url,
+    // `image_url` pode chegar nula/vazia quando o produto não tem foto.
+    image_url: editing.image_url ?? "",
     is_active: editing.is_active,
     track_stock: editing.track_stock === true,
     stock_quantity: String(editing.stock_quantity ?? 0),

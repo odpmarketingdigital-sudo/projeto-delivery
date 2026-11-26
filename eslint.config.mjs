@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Assets gerados por scripts/sync-pdfjs-worker.mjs (não versionados).
+    "public/pdf.worker.min.mjs",
+    "public/pdfjs/**",
   ]),
 ]);
 

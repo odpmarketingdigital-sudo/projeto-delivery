@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Category, MenuAddon, MenuAddonGroup, MenuData, MenuProduct } from "@/lib/types";
 import { compareByOrder } from "@/lib/menuOrder";
+import { getProductImageUrl } from "@/lib/products/productImage";
 import { useEstablishment } from "./useEstablishment";
 import { ProductFormModal } from "./ProductFormModal";
 import { ImportMenuModal } from "./ImportMenuModal";
@@ -14,6 +15,27 @@ import { AdminHeader } from "../components/AdminHeader";
 /** Formata número como BRL (ex: 26.9 → "R$ 26,90"). */
 function formatBRL(value: number): string {
   return `R$ ${Number(value).toFixed(2).replace(".", ",")}`;
+}
+
+/**
+ * Foto exibida nas listagens do painel: a cadastrada pelo lojista ou a
+ * ilustração padrão resolvida pela categoria/nome do produto.
+ *
+ * O caminho da ilustração é apenas visual — `products.image_url` continua
+ * guardando somente o que o lojista enviou (vazio quando não há foto).
+ * `null` (categoria/nome sem palavra-chave) mantém o placeholder neutro.
+ */
+function resolveProductImage(
+  product: MenuProduct,
+  categoryName: string
+): string {
+  return (
+    getProductImageUrl({
+      imageUrl: product.image_url,
+      categoryName,
+      productName: product.name,
+    }) ?? "/window.svg"
+  );
 }
 
 /**
@@ -579,7 +601,7 @@ export function PainelProdutos() {
                     <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-slate-100">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
-                        src={product.image_url || "/window.svg"}
+                        src={resolveProductImage(product, getCategoryName(product))}
                         alt={product.name}
                         className="h-full w-full object-cover"
                       />
@@ -842,7 +864,7 @@ function ProductRow({
           <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-slate-100">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={product.image_url || "/window.svg"}
+              src={resolveProductImage(product, categoryName)}
               alt={product.name}
               className="h-full w-full object-cover"
             />

@@ -366,20 +366,35 @@ apenas sem esses campos).
 ## Importar cardápio com IA (DeepSeek)
 
 Em **Painel → Cardápio**, o botão **Importar com IA** abre um modal em que você
-cola o texto do cardápio (lista do WhatsApp, conteúdo de PDF copiado, texto do
-site etc.) ou carrega um arquivo `.txt` local. O fluxo tem etapas sempre com
-revisão humana:
+envia **fotos** do cardápio, **arquivos PDF** ou cola o texto (lista do WhatsApp,
+texto do site etc.). Também é possível carregar um arquivo `.txt` local. O fluxo
+tem etapas sempre com revisão humana:
 
-1. **Texto** — `ImportMenuModal.tsx` exige de 40 a 30.000 caracteres e permite
-   carregar um `.txt` de até 1 MB (lido no navegador, sem upload de binários);
-2. **Extração** — o modal envia `{ text, establishment_id? }` em JSON para
-   `POST /api/ai/import-menu`. A rota valida a sessão/permissão
+1. **Entrada** — `ImportMenuModal.tsx` aceita até 6 imagens/páginas (JPG, PNG,
+   WEBP ou PDF de até 20 MB) e um texto opcional de até 30.000 caracteres (com
+   mínimo de 40 quando não há imagens), além de um `.txt` de até 1 MB. Fotos são
+   redimensionadas/recomprimidas e PDFs são **rasterizados no navegador** com
+   PDF.js ([`lib/menu/menuImages.ts`](lib/menu/menuImages.ts)): o arquivo
+   original nunca é enviado, apenas as páginas viram JPEG data URL. O worker e os
+   `.wasm` do PDF.js são copiados do `pdfjs-dist` para `public/` no
+   `postinstall`/`prebuild` por [`scripts/sync-pdfjs-worker.mjs`](scripts/sync-pdfjs-worker.mjs)
+   (gerados, não versionados). O orçamento de ~3 MB de data URLs é controlado
+   re-codificando as imagens antes do envio para caber no limite de corpo da
+   Vercel;
+2. **Extração** — o modal envia `{ text?, images?, establishment_id? }` em JSON
+   para `POST /api/ai/import-menu`. A rota valida a sessão/permissão
    (`requireMenuAccess`, `resolveMenuEstablishment`, `canManageEstablishment`),
-   chama a DeepSeek (`deepseek-chat`, `json_object`, temperatura baixa) e devolve
+   valida as imagens (formato `data:image/...;base64`, quantidade e tamanho via
+   `validateMenuImages`) e chama a DeepSeek: `deepseek-flash` (`json_object`,
+   raciocínio desligado via `thinking: disabled`) quando só há texto, ou o modelo
+   com visão (`DEEPSEEK_VISION_MODEL`, também `deepseek-flash`) quando há imagens,
+   enviando
+   as imagens como partes `image_url`. A resposta continua
    `{ menu, establishment_id }`. O prompt, a sanitização (limites de
    categorias/produtos/adicionais, preços numéricos, nomes normalizados) e o
    mapeamento de erros (`402` saldo, `401/403` chave, `429` limite de uso,
-   `400/422` resposta inválida, `504` timeout, `502` falha) vivem em
+   `400/422` resposta inválida, `502` falha ou modelo indisponível, `422`
+   modelo sem visão, `504` timeout) vivem em
    [`lib/ai/menuImport.ts`](lib/ai/menuImport.ts). **Tudo é extraído em uma única
    chamada**: categorias, produtos, `allow_half_half` e grupos de opcionais
    (`is_required`, `min_selectors`, `max_selectors` e adicionais);
@@ -398,16 +413,20 @@ revisão humana:
    ao criar opcionais não desfazem os produtos: voltam em `warnings` e o painel
    orienta o ajuste manual. A resposta traz `{ created, warnings }`.
 
-Variáveis de ambiente: `DEEPSEEK_API_KEY` (secreta, só no servidor) e
-`DEEPSEEK_MODEL` (opcional, padrão `deepseek-chat`). Sem a chave a rota responde
-**500** com `"A variável de ambiente DEEPSEEK_API_KEY não está configurada no
-servidor."` — o cadastro manual continua funcionando normalmente.
+Variáveis de ambiente: `DEEPSEEK_API_KEY` (secreta, só no servidor),
+`DEEPSEEK_MODEL` (opcional, padrão `deepseek-flash`, usado só com texto) e
+`DEEPSEEK_VISION_MODEL` (opcional, padrão `deepseek-flash`, usado quando há
+fotos/PDF). Sem a chave a rota responde **500** com `"A variável de ambiente
+DEEPSEEK_API_KEY não está configurada no servidor."` — o cadastro manual continua
+funcionando normalmente.
 
 > **Limites de hospedagem:** a rota declara `maxDuration = 60` porque a análise
-> pode levar dezenas de segundos (o cliente aborta em 50s). O texto é enviado no
-> corpo JSON, então o teto de payload da plataforma serverless (na Vercel,
-> ~4,5 MB) não é um problema: o limite real é de 30.000 caracteres, validado no
-> modal e na rota.
+> pode levar dezenas de segundos (o cliente aborta em 50s). Com texto, o limite
+> real é de 30.000 caracteres. Com imagens, o modal envia até 6 data URLs JPEG e
+> re-codifica o que for preciso para ficar abaixo de ~3 MB, respeitando o teto de
+> payload da plataforma serverless (na Vercel, ~4,5 MB). A rota ainda valida
+> quantidade (6), tamanho por imagem (600 KB) e total (3 MB) de caracteres das
+> data URLs.
 
 ## Arquitetura de permissões: Superadmin × Estabelecimento
 

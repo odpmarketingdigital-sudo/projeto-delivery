@@ -41,3 +41,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# pdf.js (gerado por scripts/sync-pdfjs-worker.mjs no postinstall/prebuild)
+/public/pdf.worker.min.mjs
+/public/pdfjs/

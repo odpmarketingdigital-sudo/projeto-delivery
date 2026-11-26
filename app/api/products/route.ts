@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
-import { deleteProductImageFromStorage } from "@/lib/supabase/storage";
+import { deleteProductImageFromStorage, isProductsBucketFile } from "@/lib/supabase/storage";
 import {
   requireMenuAccess,
   canManageEstablishment,
@@ -313,6 +313,8 @@ export async function POST(request: Request) {
       name,
       description: body.description?.trim() ?? "",
       price,
+      // Sem foto = string vazia (a coluna é `not null default ''`). A
+      // ilustração padrão é resolvida só na leitura, nunca gravada aqui.
       image_url: body.image_url?.trim() ?? "",
       is_active: body.is_active ?? true,
       track_stock: trackStock,
@@ -461,7 +463,10 @@ export async function PUT(request: Request) {
     patch.price = price;
   }
   if (body.image_url !== undefined) {
-    patch.image_url = body.image_url.trim();
+    // Grava exatamente o que o lojista informou. A ilustração padrão de
+    // produto é resolvida apenas na exibição (`lib/products/productImage.ts`)
+    // e nunca é persistida em `products.image_url`.
+    patch.image_url = body.image_url?.trim() ?? "";
   }
   if (body.is_active !== undefined) {
     patch.is_active = Boolean(body.is_active);
@@ -522,10 +527,16 @@ export async function PUT(request: Request) {
   }
 
   // Se a imagem foi alterada, remove a antiga do bucket para evitar órfãos —
-  // exceto quando outro produto (ex.: uma cópia) ainda usa a mesma URL.
+  // exceto quando outro produto (ex.: uma cópia) ainda usa a mesma URL ou
+  // quando o valor não é um arquivo do Storage (caminhos locais de `public/`,
+  // como as ilustrações padrão `/pastel.webp`, jamais são removidos).
   const newImageUrl = body.image_url?.trim();
   const oldImageUrl = existing.image_url ?? undefined;
-  if (newImageUrl !== undefined && newImageUrl !== oldImageUrl) {
+  if (
+    newImageUrl !== undefined &&
+    newImageUrl !== oldImageUrl &&
+    isProductsBucketFile(oldImageUrl)
+  ) {
     const sharedImage = await isProductImageShared(
       existing.establishment_id,
       oldImageUrl ?? "",
@@ -597,15 +608,19 @@ export async function DELETE(request: Request) {
     );
   }
 
-  // 1. Remove a imagem do bucket `products` (evita arquivos órfãos) — exceto
-  //    quando a mesma URL ainda é usada por outro produto (duplicado/cópia).
-  const sharedImage = await isProductImageShared(
-    existing.establishment_id,
-    existing.image_url ?? "",
-    id
-  );
-  if (!sharedImage) {
-    await deleteProductImageFromStorage(existing.image_url ?? undefined);
+  // 1. Remove a imagem do bucket `products` (evita arquivos órfãos) — apenas
+  //    quando a URL aponta para um arquivo do Storage (caminhos locais de
+  //    `public/`, como `/pastel.webp`, nunca são removidos) e a mesma URL não
+  //    é usada por outro produto (duplicado/cópia).
+  if (isProductsBucketFile(existing.image_url)) {
+    const sharedImage = await isProductImageShared(
+      existing.establishment_id,
+      existing.image_url ?? "",
+      id
+    );
+    if (!sharedImage) {
+      await deleteProductImageFromStorage(existing.image_url ?? undefined);
+    }
   }
 
   // 2. Remove o registro do banco de dados.

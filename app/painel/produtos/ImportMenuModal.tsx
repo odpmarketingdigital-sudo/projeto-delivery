@@ -1,12 +1,26 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, MouseEvent } from "react";
+import type { ChangeEvent, DragEvent, MouseEvent } from "react";
 import {
   formatCurrencyInput,
   formatCurrencyValue,
   parseCurrencyInput,
 } from "@/lib/currency";
+import {
+  convertPdfToMenuImages,
+  isPdfMenuFile,
+  isSupportedMenuImage,
+  MAX_MENU_IMAGES,
+  MAX_MENU_IMAGES_TOTAL_CHARS,
+  MAX_MENU_IMAGE_DATA_URL_CHARS,
+  MAX_MENU_IMAGE_FILE_BYTES,
+  MAX_MENU_PDF_FILE_BYTES,
+  MIN_MENU_IMAGE_DATA_URL_CHARS,
+  prepareMenuImage,
+  totalAttachmentChars,
+  type MenuImageAttachment,
+} from "@/lib/menu/menuImages";
 import type { ImportedMenu } from "@/lib/types";
 
 interface ImportMenuModalProps {
@@ -110,6 +124,16 @@ const MAX_TEXT_FILE_BYTES = 1024 * 1024;
 
 const compactInputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-gray-500 outline-none transition focus:border-amber-500";
+
+/** Formata bytes em KB/MB para os limites e as miniaturas. */
+function formatAttachmentSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024))
+      .toFixed(1)
+      .replace(".", ",")} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 /** Converte um contador devolvido pela API em número seguro (0 se inválido). */
 function countValue(value: unknown): number {
@@ -235,11 +259,11 @@ function CloseIcon({ className = "h-5 w-5" }: { className?: string }) {
 /**
  * Modal "Cadastro de cardápio com IA".
  *
- * Fluxo em duas etapas: (1) o lojista cola o TEXTO do cardápio (lista do
- * WhatsApp, PDF copiado, site) ou carrega um `.txt`, analisado pelo DeepSeek via
- * `POST /api/ai/import-menu`; (2) revisão editável de categorias, produtos,
- * preços, meio a meio e grupos de opcionais, gravando tudo em lote em
- * `POST /api/ai/import-menu/save`.
+ * Fluxo em duas etapas: (1) o lojista envia FOTOS, PDF e/ou o TEXTO do cardápio
+ * (ou carrega um `.txt`); fotos e páginas de PDF são compactadas no navegador e
+ * a análise roda no DeepSeek via `POST /api/ai/import-menu`; (2) revisão
+ * editável de categorias, produtos, preços, meio a meio e grupos de opcionais,
+ * gravando tudo em lote em `POST /api/ai/import-menu/save`.
  */
 export function ImportMenuModal({
   establishmentId,
@@ -250,15 +274,20 @@ export function ImportMenuModal({
   const [step, setStep] = useState<Step>("text");
   const [menuText, setMenuText] = useState("");
   const [textFileName, setTextFileName] = useState<string | null>(null);
+  const [images, setImages] = useState<MenuImageAttachment[]>([]);
   const [categories, setCategories] = useState<ReviewCategory[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [prepLabel, setPrepLabel] = useState<string | null>(null);
+  const [isPreparing, setIsPreparing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState<ImportResult | null>(null);
 
   /** Contador de chaves estáveis das linhas em revisão. */
   const keyCounter = useRef(0);
-  const isBusy = isAnalyzing || isSaving;
+  const isBusy = isAnalyzing || isSaving || isPreparing;
 
   const makeKey = (prefix: string) => {
     keyCounter.current += 1;
@@ -313,6 +342,13 @@ export function ImportMenuModal({
   const trimmedLength = menuText.trim().length;
   const isTextValid =
     trimmedLength >= MIN_TEXT_LENGTH && trimmedLength <= MAX_TEXT_LENGTH;
+  const hasImages = images.length > 0;
+  /** Com fotos/PDF o texto é opcional; sem eles o mínimo continua valendo. */
+  const canAnalyze = hasImages || isTextValid;
+  const totalImageBytes = useMemo(
+    () => images.reduce((total, image) => total + image.bytes, 0),
+    [images],
+  );
 
   // Trava o scroll do body e fecha no ESC / clique no backdrop (padrão dos
   // demais modais do painel). Durante o processamento o fechamento é bloqueado.
@@ -541,12 +577,145 @@ export function ImportMenuModal({
     }
   };
 
-  /** Etapa 1: envia o texto ao DeepSeek e monta a prévia editável. */
+  /** Remove uma foto/página da lista (o arquivo original nunca foi enviado). */
+  const removeImage = (id: string) => {
+    setImages((prev) => prev.filter((image) => image.id !== id));
+  };
+
+  /**
+   * Prepara fotos e PDFs no navegador (reduz/compacta imagens e rasteriza as
+   * páginas do PDF em JPEG) respeitando o limite de quantidade e o orçamento
+   * total do corpo JSON. O arquivo original não sai do dispositivo.
+   */
+  const handleMenuFiles = async (files: File[]) => {
+    if (isBusy || files.length === 0) return;
+
+    setError(null);
+    setNotice(null);
+    setIsPreparing(true);
+    setPrepLabel("Preparando arquivos...");
+
+    const additions: MenuImageAttachment[] = [];
+    const problems: string[] = [];
+    const notices: string[] = [];
+
+    try {
+      for (const file of files) {
+        const slots = MAX_MENU_IMAGES - (images.length + additions.length);
+        if (slots <= 0) {
+          problems.push(
+            `Envie no máximo ${MAX_MENU_IMAGES} imagens/páginas por análise.`,
+          );
+          break;
+        }
+
+        const available =
+          MAX_MENU_IMAGES_TOTAL_CHARS -
+          totalAttachmentChars(images) -
+          totalAttachmentChars(additions);
+        if (available < MIN_MENU_IMAGE_DATA_URL_CHARS) {
+          problems.push(
+            "As imagens já ocupam quase todo o limite de tamanho. Remova alguma antes de adicionar outra.",
+          );
+          break;
+        }
+
+        try {
+          if (isPdfMenuFile(file)) {
+            setPrepLabel(`Convertendo ${file.name}...`);
+            const result = await convertPdfToMenuImages(file, {
+              maxPages: slots,
+              maxTotalChars: available,
+              onProgress: ({ page, totalPages }) => {
+                setPrepLabel(
+                  `Convertendo ${file.name}: página ${page} de ${totalPages}...`,
+                );
+              },
+            });
+            additions.push(...result.attachments);
+            if (result.pageCount > result.convertedPages) {
+              notices.push(
+                `O PDF "${file.name}" tem ${result.pageCount} páginas; as ${result.convertedPages} primeiras foram usadas. Envie o restante em outro arquivo, se precisar.`,
+              );
+            }
+          } else if (isSupportedMenuImage(file)) {
+            setPrepLabel(`Preparando ${file.name}...`);
+            additions.push(
+              await prepareMenuImage(file, {
+                maxChars: Math.min(available, MAX_MENU_IMAGE_DATA_URL_CHARS),
+              }),
+            );
+          } else {
+            problems.push(
+              `"${file.name}" não é suportado. Envie JPG, PNG, WEBP ou PDF.`,
+            );
+          }
+        } catch (fileError) {
+          problems.push(
+            fileError instanceof Error
+              ? fileError.message
+              : `Não foi possível preparar "${file.name}".`,
+          );
+        }
+      }
+    } finally {
+      // Descarta o excedente caso algum arquivo tenha passado do orçamento.
+      const baseChars = totalAttachmentChars(images);
+      let trimmed = 0;
+      while (
+        additions.length > 0 &&
+        baseChars + totalAttachmentChars(additions) >
+          MAX_MENU_IMAGES_TOTAL_CHARS
+      ) {
+        additions.pop();
+        trimmed += 1;
+      }
+      if (trimmed > 0) {
+        problems.push(
+          "Algumas imagens/páginas foram descartadas porque o conjunto passou do limite de tamanho.",
+        );
+      }
+
+      if (additions.length > 0) {
+        setImages((prev) =>
+          [...prev, ...additions].slice(0, MAX_MENU_IMAGES),
+        );
+      }
+      setIsPreparing(false);
+      setPrepLabel(null);
+      if (problems.length > 0) setError(problems.join(" "));
+      if (notices.length > 0) setNotice(notices.join(" "));
+    }
+  };
+
+  const handleMenuFileInput = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    // Permite escolher o mesmo arquivo novamente após remover/errar.
+    event.target.value = "";
+    void handleMenuFiles(files);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (!isBusy) setIsDragging(true);
+  };
+
+  const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    if (isBusy) return;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length > 0) void handleMenuFiles(files);
+  };
+
+  /** Etapa 1: envia texto e/ou imagens ao DeepSeek e monta a prévia editável. */
   const handleAnalyze = async () => {
-    if (isAnalyzing || isSaving) return;
+    if (isBusy) return;
     const text = menuText.trim();
-    if (text.length < MIN_TEXT_LENGTH) {
-      setError(`Cole o cardápio com pelo menos ${MIN_TEXT_LENGTH} caracteres.`);
+    if (!hasImages && text.length < MIN_TEXT_LENGTH) {
+      setError(
+        `Cole o cardápio com pelo menos ${MIN_TEXT_LENGTH} caracteres ou envie fotos/PDF.`,
+      );
       return;
     }
     if (text.length > MAX_TEXT_LENGTH) {
@@ -557,13 +726,17 @@ export function ImportMenuModal({
     }
 
     setError(null);
+    setNotice(null);
     setIsAnalyzing(true);
     try {
       const response = await fetch("/api/ai/import-menu", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text,
+          ...(text ? { text } : {}),
+          ...(hasImages
+            ? { images: images.map((image) => image.dataUrl) }
+            : {}),
           ...(isSuperAdmin ? { establishment_id: establishmentId } : {}),
         }),
       });
@@ -580,7 +753,7 @@ export function ImportMenuModal({
       }
       if (!Array.isArray(data.menu.categories) || data.menu.categories.length === 0) {
         throw new Error(
-          "Nenhum item foi identificado. Confira o texto e tente novamente.",
+          "Nenhum item foi identificado. Confira o texto ou as fotos/PDF e tente novamente.",
         );
       }
 
@@ -821,7 +994,8 @@ export function ImportMenuModal({
                 Cadastro de cardápio com IA
               </h2>
               <p className="mt-0.5 text-sm text-slate-600">
-                Cole o texto do cardápio, revise os itens e salve tudo de uma vez.
+                Envie fotos, PDF ou o texto do cardápio, revise os itens e salve
+                tudo de uma vez.
               </p>
             </div>
           </div>
@@ -922,11 +1096,175 @@ export function ImportMenuModal({
                   Como funciona
                 </p>
                 <p className="mt-1 text-sm text-amber-800">
-                  Cole o cardápio com categorias, itens, preços e opcionais. A IA
-                  organiza tudo (incluindo meio a meio e grupos de opcionais) e
-                  você revisa antes de salvar. A análise pode levar até 1 minuto.
+                  Envie fotos, páginas de PDF ou cole o texto com categorias,
+                  itens, preços e opcionais. A IA organiza tudo (incluindo meio a
+                  meio e grupos de opcionais) e você revisa antes de salvar. A
+                  análise pode levar até 1 minuto.
+                </p>
+                <p className="mt-1 text-xs text-amber-700">
+                  Fotos e PDF são processados no seu navegador; o arquivo
+                  original não é enviado ao servidor.
                 </p>
               </div>
+
+              {/* Dropzone de fotos/PDF */}
+              <div
+                onDragOver={handleDragOver}
+                onDragLeave={(event) => {
+                  // Ignora a saída para elementos internos (evita piscar a borda).
+                  if (
+                    !event.currentTarget.contains(event.relatedTarget as Node | null)
+                  ) {
+                    setIsDragging(false);
+                  }
+                }}
+                onDrop={handleFileDrop}
+                className={`flex flex-col items-center gap-2 rounded-xl border-2 border-dashed px-4 py-5 text-center transition ${
+                  isDragging
+                    ? "border-amber-500 bg-amber-50"
+                    : "border-slate-300 bg-slate-50"
+                }`}
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-amber-600 ring-1 ring-slate-200">
+                  <svg
+                    aria-hidden="true"
+                    className="h-5 w-5"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M4 5h16v14H4z" />
+                    <path d="m4 16 4.6-4.6a2 2 0 0 1 2.8 0L20 20" />
+                    <path d="m14 14 1.6-1.6a2 2 0 0 1 2.8 0L20 14" />
+                  </svg>
+                </span>
+                <p className="text-sm font-semibold text-slate-800">
+                  Arraste fotos ou PDF do cardápio
+                </p>
+                <p className="text-xs text-slate-500">
+                  JPG, PNG, WEBP ou PDF · até {MAX_MENU_IMAGES}{" "}
+                  imagens/páginas · {formatAttachmentSize(MAX_MENU_IMAGE_FILE_BYTES)}{" "}
+                  por foto e {formatAttachmentSize(MAX_MENU_PDF_FILE_BYTES)} por
+                  PDF
+                </p>
+                <label
+                  className={`mt-1 inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 ${
+                    isBusy ? "cursor-not-allowed opacity-50" : "cursor-pointer"
+                  }`}
+                >
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                    multiple
+                    disabled={isBusy}
+                    onChange={handleMenuFileInput}
+                    className="sr-only"
+                  />
+                  <svg
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 16V4m0 0L8 8m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                  </svg>
+                  Escolher fotos ou PDF
+                </label>
+              </div>
+
+              {isPreparing && prepLabel && (
+                <p
+                  role="status"
+                  className="flex items-center gap-2 text-xs font-semibold text-amber-700"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 animate-spin"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                  >
+                    <circle
+                      className="opacity-25"
+                      cx="12"
+                      cy="12"
+                      r="10"
+                      stroke="currentColor"
+                      strokeWidth="4"
+                    />
+                    <path
+                      className="opacity-90"
+                      fill="currentColor"
+                      d="M4 12a8 8 0 0 1 8-8V0C5.4 0 0 5.4 0 12h4Z"
+                    />
+                  </svg>
+                  {prepLabel}
+                </p>
+              )}
+
+              {notice && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
+                  {notice}
+                </div>
+              )}
+
+              {images.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700">
+                      {images.length} de {MAX_MENU_IMAGES} imagens/páginas ·{" "}
+                      {formatAttachmentSize(totalImageBytes)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setImages([])}
+                      disabled={isBusy}
+                      className="text-xs font-semibold text-slate-500 underline-offset-2 transition hover:text-red-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Limpar imagens
+                    </button>
+                  </div>
+                  <ul className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                    {images.map((image) => (
+                      <li
+                        key={image.id}
+                        className="relative overflow-hidden rounded-lg border border-slate-200 bg-white"
+                      >
+                        {/* Data URL local: não passa pelo otimizador do Next. */}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={image.dataUrl}
+                          alt={image.name}
+                          className="h-20 w-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeImage(image.id)}
+                          disabled={isBusy}
+                          aria-label={`Remover ${image.name}`}
+                          title="Remover imagem"
+                          className="absolute right-1 top-1 rounded-full bg-slate-950/70 p-1 text-white transition hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <CloseIcon className="h-3 w-3" />
+                        </button>
+                        <span
+                          className="block truncate px-1.5 py-1 text-[10px] font-medium text-slate-500"
+                          title={image.name}
+                        >
+                          {image.source === "pdf" ? "PDF" : "Foto"} ·{" "}
+                          {formatAttachmentSize(image.bytes)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div>
                 <div className="mb-1.5 flex items-end justify-between gap-3">
@@ -934,7 +1272,7 @@ export function ImportMenuModal({
                     htmlFor="menu-text"
                     className="text-sm font-semibold text-slate-800"
                   >
-                    Texto do cardápio
+                    Texto do cardápio (opcional)
                   </label>
                   <span
                     className={`text-xs ${
@@ -953,16 +1291,18 @@ export function ImportMenuModal({
                   onChange={(event) => setMenuText(event.target.value)}
                   rows={12}
                   maxLength={MAX_TEXT_LENGTH}
-                  disabled={isAnalyzing}
+                  disabled={isBusy}
                   placeholder={
                     "Pizzas\nCalabresa — R$ 49,90\nMussarela — R$ 45,90\n\nBebidas\nRefrigerante lata — R$ 6,00"
                   }
                   className="w-full resize-y rounded-xl border border-slate-300 bg-white px-3.5 py-3 font-mono text-[13px] leading-relaxed text-slate-900 placeholder-gray-400 outline-none transition focus:border-amber-500 disabled:bg-slate-50 disabled:opacity-70"
                 />
                 <p className="mt-1.5 text-xs text-slate-500">
-                  Mínimo de {MIN_TEXT_LENGTH} caracteres. Prefira manter uma linha
-                  por item e separe as categorias em blocos. Você também pode
-                  carregar um arquivo <code className="font-semibold">.txt</code>.
+                  Use o texto junto das fotos/PDF para complementar informações.
+                  Sem imagens, cole pelo menos {MIN_TEXT_LENGTH} caracteres.
+                  Prefira manter uma linha por item e separe as categorias em
+                  blocos. Você também pode carregar um arquivo{" "}
+                  <code className="font-semibold">.txt</code>.
                 </p>
               </div>
 
@@ -1048,7 +1388,7 @@ export function ImportMenuModal({
                     Nenhuma categoria na prévia.
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Volte e tente analisar o texto novamente.
+                    Volte e tente analisar o texto ou as fotos/PDF novamente.
                   </p>
                 </div>
               )}
@@ -1456,10 +1796,10 @@ export function ImportMenuModal({
                 onClick={() => {
                   void handleAnalyze();
                 }}
-                disabled={!isTextValid || isBusy}
+                disabled={!canAnalyze || isBusy}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-5 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {isAnalyzing ? (
+                {isAnalyzing || isPreparing ? (
                   <>
                     <svg
                       aria-hidden="true"
@@ -1481,7 +1821,9 @@ export function ImportMenuModal({
                         d="M4 12a8 8 0 0 1 8-8V0C5.4 0 0 5.4 0 12h4Z"
                       />
                     </svg>
-                    Analisando cardápio...
+                    {isAnalyzing
+                      ? "Analisando cardápio..."
+                      : "Preparando arquivos..."}
                   </>
                 ) : (
                   <>
@@ -1520,7 +1862,7 @@ export function ImportMenuModal({
                   disabled={isBusy}
                   className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Voltar ao texto
+                  Voltar e ajustar
                 </button>
                 <button
                   type="button"

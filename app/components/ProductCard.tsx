@@ -2,6 +2,7 @@
 
 import type { Product } from "@/lib/types";
 import { isPriceOnRequest } from "@/lib/catalogOrder";
+import { getProductImageUrl } from "@/lib/products/productImage";
 
 interface ProductCardProps {
   product: Product;
@@ -32,6 +33,15 @@ export function ProductCard({
   const soldOut =
     product.track_stock === true && (product.stock_quantity ?? 0) <= 0;
 
+  // Foto enviada pelo lojista ou ilustração padrão resolvida pela categoria/
+  // nome do produto. Sem correspondência, mantém o placeholder neutro.
+  const imageSrc =
+    getProductImageUrl({
+      imageUrl: product.image_url,
+      categoryName: product.category ?? product.categoria,
+      productName: product.nome,
+    }) ?? "/window.svg";
+
   // O card (e o botão "Adicionar") apenas abre o modal de detalhes. É lá que
   // o cliente escolhe opcionais, observações e a quantidade.
   const handleSelect = () => {
@@ -51,7 +61,7 @@ export function ProductCard({
             Storage) sem passar pela otimização de imagens do Next. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={product.image_url || "/window.svg"}
+          src={imageSrc}
           alt={product.nome}
           className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
         />

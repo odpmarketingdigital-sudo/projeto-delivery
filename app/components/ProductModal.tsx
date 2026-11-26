@@ -7,6 +7,7 @@ import type {
   ProductOptionGroup,
 } from "@/lib/types";
 import { isPriceOnRequest } from "@/lib/catalogOrder";
+import { getProductImageUrl } from "@/lib/products/productImage";
 import {
   HALF_HALF_FLAVOR_COUNT,
   buildHalfHalfFlavors,
@@ -246,6 +247,16 @@ export function ProductModal({
   };
 
   if (!product) return null;
+
+  // Foto do lojista ou ilustração padrão (fallback só de exibição — nunca é
+  // gravado em `products.image_url`).
+  const imageSrc =
+    getProductImageUrl({
+      imageUrl: product.image_url,
+      categoryName: product.category ?? product.categoria,
+      productName: product.nome,
+    }) ?? "/window.svg";
+
   return (
     <div role="dialog" aria-modal="true" aria-label={`Customizar ${product.nome}`} className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-6">
       <button aria-label="Fechar" onClick={onClose} className="absolute inset-0 bg-black/60" />
@@ -253,7 +264,7 @@ export function ProductModal({
         <div className="relative h-52 w-full shrink-0 sm:h-60">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={product.image_url || "/window.svg"}
+            src={imageSrc}
             alt={product.nome}
             className="absolute inset-0 h-full w-full object-cover"
           />

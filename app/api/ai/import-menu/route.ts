@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import {
-  extractMenuFromText,
+  extractMenu,
   MenuImportError,
   MENU_IMPORT_MAX_CHARS,
+  validateMenuImages,
 } from "@/lib/ai/menuImport";
 import {
   canManageEstablishment,
@@ -20,9 +21,13 @@ export const maxDuration = 60;
 /**
  * POST /api/ai/import-menu
  *
- * Recebe o TEXTO do cardápio em JSON (`{ text, establishment_id? }`), valida a
- * sessão/permissão, envia ao DeepSeek (`deepseek-chat`, JSON mode) e devolve as
+ * Recebe o cardápio em JSON (`{ text?, images?, establishment_id? }`), valida a
+ * sessão/permissão, envia ao DeepSeek (JSON mode) e devolve as
  * categorias/produtos extraídos para revisão no painel — nada é gravado aqui.
+ *
+ * `text` é o cardápio colado; `images` são data URLs JPEG já compactadas no
+ * navegador (fotos ou páginas de PDF). Pelo menos um dos dois é obrigatório e o
+ * PDF nunca é enviado como arquivo: o navegador o rasteriza localmente.
  *
  * Um `admin` pode enviar apenas o próprio cardápio; `super_admin` precisa
  * informar `establishment_id` (mesmo padrão de `/api/products`).
@@ -38,7 +43,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Envie o cardápio em JSON com o texto no campo `text` (Content-Type: application/json).",
+          "Envie o cardápio em JSON com o texto em `text` e/ou as imagens em `images` (Content-Type: application/json).",
       },
       { status: 400 },
     );
@@ -51,11 +56,39 @@ export async function POST(request: Request) {
     );
   }
 
-  const payload = body as { text?: unknown; establishment_id?: unknown };
-  const text = typeof payload.text === "string" ? payload.text : "";
-  if (!text.trim()) {
+  const payload = body as {
+    text?: unknown;
+    images?: unknown;
+    establishment_id?: unknown;
+  };
+
+  if (payload.text !== undefined && typeof payload.text !== "string") {
     return NextResponse.json(
-      { error: "Cole o texto do cardápio para a IA analisar." },
+      { error: "O campo `text` deve ser uma string." },
+      { status: 400 },
+    );
+  }
+  const text = typeof payload.text === "string" ? payload.text : "";
+
+  let images: string[];
+  try {
+    images = validateMenuImages(payload.images);
+  } catch (error) {
+    if (error instanceof MenuImportError) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      );
+    }
+    throw error;
+  }
+
+  if (!text.trim() && images.length === 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Envie fotos/PDF do cardápio ou cole o texto para a IA analisar.",
+      },
       { status: 400 },
     );
   }
@@ -93,7 +126,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const menu = await extractMenuFromText(text);
+    const menu = await extractMenu({ text, images });
     return NextResponse.json(
       { menu, establishment_id: resolved.id },
       { status: 200 },

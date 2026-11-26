@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "postinstall": "node scripts/sync-pdfjs-worker.mjs",
+    "prebuild": "node scripts/sync-pdfjs-worker.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.0.0",
@@ -14,6 +16,7 @@
     "@supabase/supabase-js": "^2.117.3",
     "browser-image-compression": "^2.0.2",
     "next": "^16.4.2",
+    "pdfjs-dist": "^5.7.284",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "resend": "^6.35.0"

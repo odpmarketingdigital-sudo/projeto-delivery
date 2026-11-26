@@ -314,7 +314,9 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
         preco: item.price,
         categoria,
         category: categoria,
-        image_url: item.image_url || "/window.svg",
+        // Mantém o dado bruto do banco (vazio = sem foto). A ilustração padrão
+        // é resolvida na exibição por `getProductImageUrl` — nunca é gravada.
+        image_url: item.image_url ?? "",
         establishmentId: item.establishment_id,
         track_stock: item.track_stock === true,
         stock_quantity: Number(item.stock_quantity) || 0,
