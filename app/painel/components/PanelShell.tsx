@@ -32,7 +32,7 @@ import { LogoutButton } from "@/app/components/LogoutButton";
  *
  * A navegação por papel é a mesma do <AdminHeader> anterior:
  *  - admin de loja → Pedidos, Dashboard, Clientes, Cupons, Atendente IA,
- *    Cardápio, Configurações e Assinatura;
+ *    Cardápio, Integrações, Configurações e Assinatura;
  *  - super_admin → Dashboard SaaS, Assinantes, Cupons de Assinatura,
  *    Atendente IA (configuração global) e Preço do Plano (o super admin não
  *    opera loja).
@@ -121,6 +121,7 @@ export type PanelPage =
   | "fidelidade"
   | "whatsapp-ia"
   | "produtos"
+  | "integracoes"
   | "configuracoes"
   | "assinatura"
   | "admin"
@@ -139,6 +140,7 @@ type IconName =
   | "loyalty"
   | "whatsapp"
   | "products"
+  | "integrations"
   | "settings"
   | "subscription";
 
@@ -188,6 +190,12 @@ const STORE_NAV_ITEMS: NavItem[] = [
     href: "/painel/produtos",
     label: "Cardápio",
     icon: "products",
+  },
+  {
+    page: "integracoes",
+    href: "/painel/integracoes",
+    label: "Integrações",
+    icon: "integrations",
   },
   {
     page: "configuracoes",
@@ -244,6 +252,7 @@ export function resolvePanelPage(pathname: string): PanelPage | null {
   if (pathname.startsWith("/painel/clientes")) return "clientes";
   if (pathname.startsWith("/painel/cupons")) return "cupons";
   if (pathname.startsWith("/painel/fidelidade")) return "fidelidade";
+  if (pathname.startsWith("/painel/integracoes")) return "integracoes";
   if (pathname.startsWith("/painel/configuracoes")) return "configuracoes";
   if (pathname.startsWith("/painel/assinatura")) return "assinatura";
   if (pathname.startsWith("/painel/produtos")) return "produtos";
@@ -328,6 +337,13 @@ function NavIcon({ name }: { name: IconName }) {
       <>
         <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
         <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+      </>
+    ),
+    integrations: (
+      <>
+        <path d="M9 3v4M15 3v4" />
+        <path d="M6 7h12v3.5a6 6 0 0 1-12 0V7Z" />
+        <path d="M12 16.5V21" />
       </>
     ),
     settings: (

@@ -19,6 +19,7 @@
 
 "use client";
 
+import Link from "next/link";
 import {
   useCallback,
   useEffect,
@@ -2366,6 +2367,46 @@ export default function ConfiguracoesIdentidade() {
                 "Salvar entrega"
               )}
             </button>
+          </div>
+        </section>
+
+        {/* Integrações (webhook de entregas, Open Delivery, NFC-e) em página própria */}
+        <section
+          aria-labelledby="integrations-shortcut-title"
+          className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2
+                id="integrations-shortcut-title"
+                className="font-semibold text-slate-900"
+              >
+                Integrações
+              </h2>
+              <p className="mt-1 text-xs text-slate-600">
+                O envio de pedidos para o sistema de entregas e os próximos
+                recursos (Open Delivery, emissão fiscal) ficam em uma página
+                própria.
+              </p>
+            </div>
+            <Link
+              href="/painel/integracoes"
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+            >
+              Abrir Integrações
+              <svg
+                aria-hidden="true"
+                className="h-4 w-4"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                viewBox="0 0 24 24"
+              >
+                <path d="M5 12h14M13 6l6 6-6 6" />
+              </svg>
+            </Link>
           </div>
         </section>
 

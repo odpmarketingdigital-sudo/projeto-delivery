@@ -679,6 +679,43 @@ O checkout (e a sacola) pergunta **como o cliente quer receber** o pedido:
   repete sem `delivery_type` quando a coluna não existe (o painel volta a
   inferir pelo endereço).
 
+## Webhook de pedidos para o parceiro de entrega
+
+Integração de **saída**: o estabelecimento cadastra uma URL em
+`/painel/configuracoes` → **Webhook de Entregas / Parceiros** e o iPepper passa a
+enviar o pedido completo em JSON para o sistema do parceiro logístico.
+
+- **Só pedidos de entrega** são enviados — retirada no balcão é sempre ignorada
+  (`orderDeliveryType` em [`lib/orderStatus.ts`](lib/orderStatus.ts)), e cada
+  evento só sai se a loja o marcou (`order.created`, `order.accepted`,
+  `order.ready`).
+- Disparo em background (`after()` do Next.js) em
+  [`lib/integrations/webhookDispatcher.ts`](lib/integrations/webhookDispatcher.ts):
+  o parceiro lento nunca atrasa o checkout nem a mudança de status do Kanban.
+- Corpo em [`lib/integrations/orderWebhookPayload.ts`](lib/integrations/orderWebhookPayload.ts)
+  (contrato versionado, valores como `number`, campos ausentes `null`),
+  assinado com **HMAC-SHA256** sobre `` `<timestamp>.<corpo>` `` no header
+  `X-Ipepper-Signature`; o segredo (`whsec_…`) é gerado no painel e pode ser
+  rotacionado. Timeout de 8 s, sem seguir redirecionamentos, payload ≤ 256 KB.
+- URL somente **HTTPS** e sem destinos internos (localhost, faixas privadas,
+  CGNAT, link-local, IPv6 ULA) — proteção de SSRF
+  ([`lib/integrations/webhookEvents.ts`](lib/integrations/webhookEvents.ts)).
+- Cada tentativa (real, teste ou reenvio) fica em `public.webhook_deliveries` e
+  aparece em **Últimas entregas**, com botão de **Reenviar**; o painel também
+  oferece **Enviar teste** (`order.test`, `test: true`).
+- Rotas autenticadas (dono da loja ou super admin):
+  `GET/PUT /api/integrations/webhooks`,
+  `POST /api/integrations/webhooks/secret`,
+  `POST /api/integrations/webhooks/test`,
+  `GET/POST /api/integrations/webhooks/deliveries`.
+- Migração: `20261127000001_create_order_webhooks.sql` (colunas `webhook_*` em
+  `establishments` + tabela `webhook_deliveries`). Sem ela, as rotas respondem
+  `migration_required: true` com o SQL/DDL pronto para o SQL Editor.
+
+Documentação para implementar o receptor (headers, assinatura em Node/PHP,
+payload de exemplo, idempotência e reenvio):
+[`docs/parceiro-webhook.md`](docs/parceiro-webhook.md).
+
 ## Sessão e cookies (`431 Request Header Fields Too Large`)
 
 A sessão do Supabase vive em cookies **fatiados** (`sb-<ref>-auth-token.0`, `.1`, …).

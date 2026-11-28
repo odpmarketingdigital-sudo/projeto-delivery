@@ -1,6 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { evaluateStoreEligibility } from "@/lib/storeEligibility";
+import { dispatchOrderWebhook } from "@/lib/integrations/webhookDispatcher";
+import { webhookEventForOrderStatus } from "@/lib/integrations/webhookEvents";
 import {
   requireMenuAccess,
   canManageEstablishment,
@@ -1757,6 +1759,21 @@ export async function POST(request: Request) {
     }
   }
 
+  // Webhook para o parceiro de entrega (integração externa).
+  //
+  // Agendado com `after()`: a resposta ao cliente não espera a rede do parceiro
+  // e uma falha na integração nunca desfaz o pedido. O despachante relê o pedido
+  // pelo id (`dispatchOrderWebhook`), então nada aqui depende do corpo da
+  // request; pedidos de retirada são descartados lá dentro.
+  const webhookOrderId = created.id;
+  after(async () => {
+    await dispatchOrderWebhook({
+      establishmentId,
+      orderId: webhookOrderId,
+      event: "order.created",
+    });
+  });
+
   // Notificação automática de NOVO PEDIDO para a loja (Evolution API).
   //
   // Roda depois de o pedido estar gravado — o banco é a fonte da verdade e um
@@ -2194,6 +2211,24 @@ export async function PUT(request: Request) {
         notificationError
       );
     }
+  }
+
+  // Webhook para o parceiro de entrega: só nos marcos mapeados
+  // (`preparando` → `order.accepted`, `entrega` → `order.ready`) e apenas quando
+  // o status realmente mudou — regravar o mesmo status não reenvia o evento.
+  // `pendente`, `finalizado` e `cancelado` não geram webhook, e pedidos de
+  // retirada são filtrados dentro do despachante.
+  const webhookEvent = webhookEventForOrderStatus(nextStatus);
+  if (currentStatus !== nextStatus && webhookEvent) {
+    const webhookOrderId = updated.id;
+    const webhookEstablishmentId = existing.establishment_id;
+    after(async () => {
+      await dispatchOrderWebhook({
+        establishmentId: webhookEstablishmentId,
+        orderId: webhookOrderId,
+        event: webhookEvent,
+      });
+    });
   }
 
   return NextResponse.json({ order: updated }, { status: 200 });
