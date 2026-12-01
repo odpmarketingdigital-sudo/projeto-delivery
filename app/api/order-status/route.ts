@@ -78,9 +78,10 @@ export async function GET(request: Request) {
         /** Modalidade escolhida no checkout (`entrega` | `retirada`). */
         delivery_type:
           typeof order.delivery_type === "string" ? order.delivery_type : null,
-        /** PIX online (migração 20261110000028): status + copia e cola. */
+        /** Status de pagamento (`pendente` | `pago` | ...). */
         payment_status:
           typeof order.payment_status === "string" ? order.payment_status : null,
+        /** Copia e cola legado do PIX Online (pedidos anteriores ao Pix Direto). */
         pix_payload:
           order.payment_method === "pix_online" &&
           typeof order.pix_payload === "string"

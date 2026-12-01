@@ -6,7 +6,7 @@
  * pelo checkout (`CheckoutForm`) e por `POST /api/orders`.
  *
  * Regra: a modalidade é SEMPRE presencial — o entregador leva a maquininha e
- * passa o cartão do cliente. Nada passa pelo gateway online (PIX Asaas).
+ * passa o cartão do cliente. Nada passa pelo checkout online.
  *
  * As listas da loja são separadas por tipo (`accepted_credit_brands` e
  * `accepted_debit_brands`): cada tipo pode ter as suas próprias bandeiras. Lista

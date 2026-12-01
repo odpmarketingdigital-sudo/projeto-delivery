@@ -79,7 +79,12 @@ import {
   notifyStoreNewOrder,
   type OrderNotificationLoyaltySummary,
 } from "@/lib/whatsapp/orderNotifications";
-import { isValidCpfCnpj, onlyDigits } from "@/lib/billing";
+import { onlyDigits } from "@/lib/billing";
+import {
+  isPixKeyType,
+  normalizePixKey,
+  PIX_DIRECT_PAYMENT_METHOD,
+} from "@/lib/pix/brcode";
 import {
   resolveHalfHalfBasePrice,
   toHalfHalfSelection,
@@ -234,11 +239,11 @@ export async function GET(request: Request) {
  *   establishment_id: string,
  *   order_type?: "entrega" | "retirada", // retirada = sem taxa e sem endereço
  *   customer: { name, phone, street, number, neighborhood, complement?, reference? },
- *   payment_method: "pix" | "cartao" | "dinheiro" | "pix_online" | "vale_refeicao",
+ *   payment_method: "pix" | "cartao" | "dinheiro" | "pix_direto" | "vale_refeicao",
  *   meal_voucher?: string,      // bandeira do vale (obrigatória em vale_refeicao)
  *   card_type?: "credito" | "debito", // tipo do cartão (migração 20261116000001)
  *   card_brand?: string,        // bandeira do cartão aceita pela loja
- *   customer.document?: string,  // CPF/CNPJ do pagador (PIX Online)
+ *   customer.document?: string,  // CPF/CNPJ do cliente (opcional)
  *   change_for?: number | null,
  *   notes?: string,
  *   coupon_code?: string,
@@ -270,7 +275,7 @@ export async function POST(request: Request) {
       longitude?: number | string;
       /** `place_id` do Google — gravado junto ao endereço. */
       place_id?: string;
-      /** CPF/CNPJ do pagador — obrigatório no PIX Online (Asaas). */
+      /** CPF/CNPJ do cliente (opcional) — gravado em `orders.customer_document`. */
       document?: string;
     };
     payment_method?: string;
@@ -504,9 +509,13 @@ export async function POST(request: Request) {
 
   const paymentMethod = body.payment_method?.trim() ?? "";
   if (
-    !["pix", "cartao", "dinheiro", "pix_online", MEAL_VOUCHER_PAYMENT_METHOD].includes(
-      paymentMethod
-    )
+    ![
+      "pix",
+      "cartao",
+      "dinheiro",
+      PIX_DIRECT_PAYMENT_METHOD,
+      MEAL_VOUCHER_PAYMENT_METHOD,
+    ].includes(paymentMethod)
   ) {
     return NextResponse.json(
       { error: "Selecione a forma de pagamento." },
@@ -514,43 +523,33 @@ export async function POST(request: Request) {
     );
   }
 
-  // CPF/CNPJ do pagador (somente dígitos) — o Asaas exige o documento para
-  // criar o cliente/cobrança do PIX Online. Nas demais formas é ignorado.
+  // CPF/CNPJ do pagador (somente dígitos). Opcional no checkout; o Pix Direto
+  // não exige — o comprovante vai para a loja, não para um gateway.
   const customerDocument =
     typeof customer.document === "string" ? onlyDigits(customer.document) : "";
 
-  if (paymentMethod === "pix_online") {
-    // PIX Online (Split Asaas — migração 20261110000027/28): só aceita quando
-    // a loja conectou a subconta, ligou a chave no painel E tem a credencial
-    // da subconta salva (necessária para emitir a cobrança com Split).
+  if (paymentMethod === PIX_DIRECT_PAYMENT_METHOD) {
+    // Pix Direto (migração 20261130000001): o BR Code é montado no navegador
+    // com a chave da própria loja, então a API só precisa garantir que a loja
+    // mantém o recurso ligado e a chave ainda é válida — sem subconta/gateway.
     const pixStore = establishment as {
-      accept_pix_online?: boolean | null;
-      asaas_account_id?: string | null;
-      asaas_api_key?: string | null;
+      pix_enabled?: boolean | null;
+      pix_key_type?: string | null;
+      pix_key?: string | null;
     };
-    const pixOnlineAvailable =
-      pixStore.accept_pix_online === true &&
-      typeof pixStore.asaas_account_id === "string" &&
-      pixStore.asaas_account_id.trim() !== "" &&
-      typeof pixStore.asaas_api_key === "string" &&
-      pixStore.asaas_api_key.trim() !== "";
+    const pixKeyType = isPixKeyType(pixStore.pix_key_type)
+      ? pixStore.pix_key_type
+      : null;
+    const pixKey = pixKeyType
+      ? normalizePixKey(pixKeyType, pixStore.pix_key)
+      : null;
 
-    if (!pixOnlineAvailable) {
+    if (pixStore.pix_enabled !== true || !pixKey) {
       return NextResponse.json(
         {
           error:
-            "O PIX Online não está disponível nesta loja no momento. " +
+            "O Pix Direto não está disponível nesta loja no momento. " +
             "Escolha outra forma de pagamento.",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (!isValidCpfCnpj(customerDocument)) {
-      return NextResponse.json(
-        {
-          error:
-            "Informe um CPF/CNPJ válido do pagador para usar o PIX Online.",
         },
         { status: 400 }
       );
@@ -1421,13 +1420,13 @@ export async function POST(request: Request) {
     total: total ?? 0,
     total_amount: total ?? 0,
     payment_method: paymentMethod,
-    // PIX Online (migração 20261110000028): status inicial do pagamento e o
-    // CPF/CNPJ do pagador. Condicional para não gravar colunas que podem não
-    // existir quando a loja não usa o recurso (bases legadas).
-    ...(paymentMethod === "pix_online"
+    // Pix Direto (migração 20261130000001): o pedido nasce como pagamento
+    // "pendente" até a loja conferir o recebimento no extrato do banco. O
+    // CPF/CNPJ é opcional e só é gravado quando informado.
+    ...(paymentMethod === PIX_DIRECT_PAYMENT_METHOD
       ? {
           payment_status: "pendente",
-          customer_document: customerDocument || null,
+          ...(customerDocument ? { customer_document: customerDocument } : {}),
         }
       : {}),
     change_for: changeForValue ?? null,
@@ -1876,16 +1875,16 @@ export async function POST(request: Request) {
         status: "pendente",
         /** `entrega` ou `retirada` (modalidade escolhida no checkout). */
         delivery_type: orderType,
-        /** Forma escolhida (inclui `pix_online` no Split de Pagamentos). */
+        /** Forma escolhida (inclui `pix_direto`). */
         payment_method: paymentMethod,
         /** Bandeira do vale na entrega (null nas demais formas). */
         meal_voucher: mealVoucherValue,
         /** Tipo/bandeira do cartão na entrega (null nas demais formas). */
         card_type: cardTypeValue,
         card_brand: cardBrandValue,
-        /** `pendente` no PIX Online até o webhook confirmar o pagamento. */
+        /** `pendente` no Pix Direto até a loja conferir o recebimento. */
         payment_status:
-          paymentMethod === "pix_online" ? "pendente" : undefined,
+          paymentMethod === PIX_DIRECT_PAYMENT_METHOD ? "pendente" : undefined,
         /** Distância da rota usada no cálculo (km) e tempo estimado. */
         delivery_distance_km: deliveryDistanceKm,
         delivery_duration_minutes: deliveryDurationMinutes,

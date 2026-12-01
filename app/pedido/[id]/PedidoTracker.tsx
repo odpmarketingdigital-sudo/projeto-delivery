@@ -29,6 +29,7 @@ import {
   readPendingOrderWhatsAppUrl,
 } from "@/lib/whatsappOrder";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
+import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
 
 interface TrackerItem {
   name: string;
@@ -739,8 +740,9 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
           )}
         </section>
         {/*
-         * PIX Online (Split Asaas): confirmação automática via webhook.
-         * Enquanto pendente, reexibe o Copia e Cola para o cliente concluir.
+         * Legado: pedidos criados no antigo PIX Online (webhook Asaas). Não há
+         * mais atualização automática, então o cliente é orientado a falar com a
+         * loja se o pagamento já tiver sido feito.
          */}
         {order.payment_method === "pix_online" && (
           <section
@@ -768,8 +770,36 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
               </button>
             )}
             <p className="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-              O status é atualizado automaticamente após a confirmação do
-              pagamento.
+              Este pedido usou o PIX Online antigo, que não é mais atualizado
+              automaticamente. Se você já pagou, avise a loja pelo WhatsApp.
+            </p>
+          </section>
+        )}
+        {/*
+         * Pix Direto: o BR Code foi montado no checkout com a chave da própria
+         * loja. Não existe gateway nem webhook — quem confere o extrato é a
+         * loja, então o cliente vê aqui o estado dessa conferência.
+         */}
+        {order.payment_method === PIX_DIRECT_PAYMENT_METHOD && (
+          <section
+            className={`rounded-2xl border p-5 ${
+              order.payment_status === "pago"
+                ? "border-emerald-500/30 bg-emerald-500/10"
+                : "border-emerald-400/40 bg-emerald-400/10"
+            }`}
+          >
+            <h2 className="text-sm font-bold uppercase tracking-wider text-gray-500 dark:text-gray-300">
+              Pagamento via Pix Direto
+            </h2>
+            <p className="mt-1 text-sm font-semibold text-gray-900 dark:text-white">
+              {order.payment_status === "pago"
+                ? "Pagamento confirmado pela loja ✓"
+                : "Aguardando conferência da loja"}
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+              O valor foi enviado direto para a chave Pix do estabelecimento. A
+              loja confere o recebimento no próprio banco antes de liberar o
+              pedido — essa confirmação não é automática.
             </p>
           </section>
         )}

@@ -6,6 +6,7 @@ import { normalizeOpeningHours } from "@/lib/openingHours";
 import { normalizeDeliverySettings } from "@/lib/delivery";
 import { normalizeMealVouchers } from "@/lib/mealVouchers";
 import { normalizeCardBrands } from "@/lib/cardBrands";
+import { isPixKeyType, normalizePixKey } from "@/lib/pix/brcode";
 import type {
   Category,
   MenuAddon,
@@ -43,13 +44,14 @@ type EstablishmentRow = Partial<StorefrontInfo> & {
    */
   catalog_mode_allowed?: boolean | null;
   /**
-   * Recebimento online (migração 20261110000027). `accept_pix_online` só é
-   * repassado como `true` quando a subconta existe (`asaas_account_id`).
+   * Pix Direto (migração 20261130000001): só é repassado ao cardápio quando a
+   * loja ligou `pix_enabled` E a chave cadastrada é válida para o tipo.
    */
-  accept_pix_online?: boolean | null;
-  asaas_account_id?: string | null;
-  /** Credencial da subconta (nunca é repassada ao cliente). */
-  asaas_api_key?: string | null;
+  pix_enabled?: boolean | null;
+  pix_key_type?: string | null;
+  pix_key?: string | null;
+  pix_merchant_name?: string | null;
+  pix_merchant_city?: string | null;
 };
 
 /** Linha crua de `products` (price pode vir string). */
@@ -66,6 +68,19 @@ function toNumber(value: number | string | null | undefined): number {
 /** Normaliza uma linha de `establishments` para `StorefrontInfo`. */
 function mapEstablishment(row: EstablishmentRow): StorefrontInfo {
   const delivery = normalizeDeliverySettings(row as unknown);
+  // Pix Direto: a chave só é publicada se o tipo for conhecido e a chave passar
+  // na validação (CPF/CNPJ com dígitos corretos, e-mail, telefone com DDD...).
+  const pixKeyType = isPixKeyType(row.pix_key_type) ? row.pix_key_type : null;
+  const pixKey = pixKeyType ? normalizePixKey(pixKeyType, row.pix_key) : null;
+  const pixEnabled = row.pix_enabled === true && pixKey !== null;
+  const pixMerchantName =
+    (typeof row.pix_merchant_name === "string" && row.pix_merchant_name.trim()) ||
+    (typeof row.name === "string" && row.name.trim()) ||
+    null;
+  const pixMerchantCity =
+    typeof row.pix_merchant_city === "string" && row.pix_merchant_city.trim()
+      ? row.pix_merchant_city.trim()
+      : null;
   return {
     id: String(row.id ?? ""),
     slug: typeof row.slug === "string" && row.slug ? row.slug : null,
@@ -99,16 +114,15 @@ function mapEstablishment(row: EstablishmentRow): StorefrontInfo {
       row.direct_whatsapp_checkout === true &&
       row.catalog_mode_allowed === true,
     /**
-     * PIX Online (Split Asaas — migração 20261110000027): o checkout só
-     * oferece a opção quando a loja conectou a subconta E ligou a chave.
-     * A credencial da subconta (`asaas_api_key`) nunca sai do servidor.
+     * Pix Direto (migração 20261130000001): `pix_enabled` já sai “efetivo” —
+     * `true` somente com a chave ligada e válida. A chave publicada é a
+     * normalizada, exatamente a que entra no BR Code.
      */
-    accept_pix_online:
-      row.accept_pix_online === true &&
-      typeof row.asaas_account_id === "string" &&
-      row.asaas_account_id.trim() !== "" &&
-      typeof row.asaas_api_key === "string" &&
-      row.asaas_api_key.trim() !== "",
+    pix_enabled: pixEnabled,
+    pix_key_type: pixEnabled ? pixKeyType : null,
+    pix_key: pixEnabled ? pixKey : null,
+    pix_merchant_name: pixEnabled ? pixMerchantName : null,
+    pix_merchant_city: pixEnabled ? pixMerchantCity : null,
     delivery_fee: delivery.delivery_fee,
     /**
      * Pedido mínimo (migração 20261111000003). Bases legadas sem a coluna

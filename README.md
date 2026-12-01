@@ -66,34 +66,46 @@ suspensão automática por data).
 Passo a passo de configuração do webhook (Sandbox e Produção):
 [`docs/asaas-webhook.md`](docs/asaas-webhook.md).
 
-## PIX Online no checkout (Split Asaas — Etapa 2)
+## Pix Direto no checkout (sem gateway)
 
-- `POST /api/asaas/pix-payment` — cria (ou reaproveita) a cobrança PIX do pedido
-  `pix_online` dentro da subconta da loja (`POST /v3/payments`) com Split fixo de
-  **R$ 0,50** para a carteira da plataforma (`ASAAS_PLATFORM_WALLET_ID`); devolve
-  `payload` (Copia e Cola) e `encoded_image` (QR Code);
-- `GET /api/asaas/pix-payment?order_id=...` — status para o polling do modal
-  (concilia direto com o Asaas quando o webhook ainda não chegou);
-- `POST /api/asaas/webhook` — trata `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`,
-  marca `orders.payment_status = 'pago'` de forma idempotente e o painel recebe
-  o UPDATE pelo Realtime (`postgres_changes` em `orders`);
-- O checkout só oferece a opção quando `/api/menu` devolve
-  `accept_pix_online: true` (subconta conectada **e** credencial salva) e exige
-  CPF/CNPJ do pagador; a confirmação é automática (webhook + fallback de polling).
-- **Extrato de Pagamentos** em `/painel/financeiro` (`GET /api/financeiro`):
-  cards do mês com total vendido online, taxas da plataforma (R$ 0,50 × pedidos
-  pagos) e saldo líquido repassado, mais a tabela por pedido (bruto, taxa,
-  líquido, situação do pagamento e do repasse) com filtros Todos/Pagos/Pendentes.
-- **Configuração em `/painel/configuracoes`**: badge de situação ao lado do
-  título da seção (🟢 Ativo / Conectado, 🟡 Conectado com PIX desativado,
-  ⚪ Inativo / Não conectado) e formulário de subconta já preenchido com os
-  dados da loja (razão social, CPF/CNPJ, e-mail, telefone e CEP), com
-  rua/bairro completados pela consulta de CEP (`/api/geocode`).
+- Cada loja cadastra a **própria chave Pix** em `/painel/configuracoes` →
+  **Pix Direto** (`establishments.pix_enabled`, `pix_key_type`, `pix_key`,
+  `pix_merchant_name`, `pix_merchant_city` — migração
+  `20261130000001_add_pix_direct_to_establishments.sql`). Não existe subconta,
+  repasse nem taxa da plataforma: o valor cai direto na conta da loja;
+- A validação e o BR Code vivem em [`lib/pix/brcode.ts`](lib/pix/brcode.ts):
+  `normalizePixKey` (CPF/CNPJ só dígitos, telefone com `+55`, e-mail em
+  minúsculas, aleatória em UUID), `sanitizePixText` (nome/cidade em caixa alta e
+  sem acentos) e `buildPixBrCode`, usado **no navegador** com o total já
+  confirmado do pedido;
+- `GET /api/menu` devolve `pix_enabled`, `pix_key_type`, `pix_key`,
+  `pix_merchant_name` e `pix_merchant_city`. `pix_enabled` só vem `true` quando
+  existe chave válida para o tipo cadastrado, então o checkout nunca oferece uma
+  opção que não gera QR Code;
+- No checkout ([`CheckoutForm`](app/components/CheckoutForm.tsx)) a seção
+  **Forma de Pagamento** tem quatro opções — o subtítulo é o que as diferencia:
+  **Pix** com *Pague agora por aqui* (`payment_method = 'pix_direto'`) abre o
+  [`PixDirectDialog`](app/components/PixDirectDialog.tsx) com QR Code e Pix Copia
+  e Cola, só aparece quando a loja tem chave válida e grava o pedido com
+  `payment_status = 'pendente'`; **Cartão de crédito ou débito**, **Dinheiro** e
+  **Pix** com *Pagamento na entrega* (`'cartao'`, `'dinheiro'` e `'pix'`) são
+  presenciais e não abrem QR Code. No cartão, o próprio box da opção expande com
+  os botões **Crédito/Débito**, a bandeira e o aviso da maquininha; sem seleção o
+  box fica compacto. Na retirada o subtítulo vira *Pagamento na retirada*. Os
+  rótulos exibidos depois do pedido (`lib/paymentLabels.ts`) mantêm a distinção
+  entre **Pix Direto** e **Pix na entrega**;
+- **A confirmação é manual** — não há webhook, polling nem acesso à conta
+  bancária. O card do Kanban ([`OrderCard`](app/components/OrderCard.tsx)) mostra
+  *⚡ Pix Direto — conferir no banco*, a loja confere o extrato antes de liberar o
+  pedido e o acompanhamento (`/pedido/[id]`) repete o aviso para o cliente;
+- `PUT /api/establishment` valida tipo+chave com `normalizePixKey` e recusa
+  ativar o Pix sem chave utilizável. Em base sem a migração aplicada a rota
+  responde `warning` com o SQL pronto e salva o restante do formulário.
 
-Migrações: `20261110000027_add_asaas_subaccount_to_establishments.sql` (Etapa 1)
-e `20261110000028_add_asaas_pix_online_payments.sql` (`asaas_api_key` +
-colunas de pagamento em `orders`). Passo a passo e variáveis de ambiente:
-[`docs/asaas-pix-split.md`](docs/asaas-pix-split.md).
+Migração: `20261130000001_add_pix_direct_to_establishments.sql` (colunas de Pix
+Direto em `establishments`). A cobrança PIX online por subconta/Split do Asaas e
+o Extrato de Pagamentos foram **removidos**; a assinatura da plataforma continua
+no Asaas (`/api/billing/*` e `POST /api/webhooks/asaas`).
 
 ## Vitrine pública (`/[slug]`)
 
@@ -155,7 +167,7 @@ colunas de pagamento em `orders`). Passo a passo e variáveis de ambiente:
   ([`CheckoutForm`](app/components/CheckoutForm.tsx)) só mostra a opção
   "Vale-Refeição / Alimentação" quando há pelo menos uma bandeira e exige a
   escolha da bandeira antes de confirmar;
-- A modalidade é **100% presencial**: não aciona gateway online/PIX Asaas. O
+- A modalidade é **100% presencial**: não aciona gateway/PIX online. O
   pedido é gravado com `payment_method = 'vale_refeicao'` e
   `orders.meal_voucher` (migração 20261111000004); `POST /api/orders` revalida a
   bandeira contra a lista da loja (400 quando não aceita);
@@ -182,10 +194,11 @@ colunas de pagamento em `orders`). Passo a passo e variáveis de ambiente:
 - `/api/menu` devolve as listas normalizadas em
   `StorefrontInfo.accepted_credit_brands` / `accepted_debit_brands`; o checkout
   ([`CheckoutForm`](app/components/CheckoutForm.tsx)) mostra os botões
-  **Crédito/Débito** (só os tipos com bandeira cadastrada) e o select de bandeira
-  quando o cliente escolhe "Cartão na Entrega". Sem nenhuma bandeira cadastrada
-  nos dois tipos a loja é tratada como "não configurada": o cartão continua
-  aceito e nenhum tipo/bandeira é exigido (compatibilidade);
+  **Crédito/Débito** (só os tipos com bandeira cadastrada), o select de bandeira e
+  o aviso amarelo da maquininha **dentro do box da opção "Cartão de crédito ou
+  débito"**, visíveis só quando ela está selecionada. Sem nenhuma bandeira
+  cadastrada nos dois tipos a loja é tratada como "não configurada": o cartão
+  continua aceito e nenhum tipo/bandeira é exigido (compatibilidade);
 - Com bandeiras cadastradas, a escolha é obrigatória no formulário e revalidada
   no servidor: `POST /api/orders` confere o tipo e a bandeira contra as listas da
   loja (400 quando não aceita) e grava `orders.card_type` (`credito`/`debito`) e
@@ -199,6 +212,19 @@ colunas de pagamento em `orders`). Passo a passo e variáveis de ambiente:
 - Base sem as colunas `orders.card_type`/`card_brand`: o pedido continua sendo
   gravado e o tipo/bandeira é anexado às observações (`cardPaymentNote`), sem
   perder a informação.
+
+### Box expansível das formas de pagamento
+
+- Cada opção do checkout renderiza o próprio conteúdo auxiliar **dentro do box**,
+  logo abaixo do título, e só enquanto está selecionada (classe compartilhada
+  `PAYMENT_DETAILS_CLASS`, com separador sutil): cartão (Crédito/Débito +
+  bandeira), **Dinheiro** ("Precisa de troco para quanto? (opcional)"), vale
+  (bandeira) e Pix (avisos de pagamento agora/na entrega). Sem seleção o box fica
+  compacto e nada é renderizado solto abaixo da lista;
+- Os campos internos (`input` de troco, `select` de bandeira e botões
+  Crédito/Débito) são irmãos — nunca filhos — do `button role="radio"` do
+  título: clicar/digitar não alterna a opção nem envia o pedido (`type="button"`
+  nos botões e `preventDefault` no `Enter` do troco).
 
 ### Marca e navegação inferior (visão do cliente)
 

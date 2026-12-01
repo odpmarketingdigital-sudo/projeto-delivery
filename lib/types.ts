@@ -1,4 +1,4 @@
-import type { AsaasSubaccountProfile } from "./asaasSubaccount";
+import type { PixKeyType } from "./pix/brcode";
 import type { DeliveryType } from "./delivery";
 import type { SubscriptionStatus } from "./subscriptions";
 
@@ -315,8 +315,7 @@ export interface Establishment {
   phone: string | null;
   /**
    * CPF/CNPJ do estabelecimento (coluna `document_number`, migração
-   * 20261110000020 — só dígitos). Usado para pré-preencher o recebimento
-   * online (subconta Asaas).
+   * 20261110000020 — só dígitos). Usado no cadastro/faturamento da loja.
    */
   document_number?: string | null;
   /** WhatsApp oficial da loja (coluna `whatsapp`, migração 20261110000006). */
@@ -445,19 +444,29 @@ export interface Establishment {
    */
   overdue_suspended_at?: string | null;
   /**
-   * Split de pagamentos (Asaas Subcontas) — migração 20261110000027.
-   * ID da subconta (conta de recebimento) no Asaas; null quando o pagamento
-   * online ainda não foi conectado pelo lojista.
+   * Pix Direto (migração 20261130000001): o checkout monta o BR Code com a
+   * chave Pix da própria loja — sem subconta, gateway ou repasse.
+   * `false`/ausente = Pix Direto desligado no cardápio.
+   */
+  pix_enabled?: boolean | null;
+  /** Tipo da chave Pix (`cpf` | `cnpj` | `email` | `phone` | `random`). */
+  pix_key_type?: PixKeyType | string | null;
+  /**
+   * Chave Pix normalizada (CPF/CNPJ só dígitos, telefone com `+55`, e-mail em
+   * minúsculas, aleatória em UUID). Validada com `normalizePixKey`.
+   */
+  pix_key?: string | null;
+  /** Nome do recebedor no BR Code (campo 59, até 25 caracteres). */
+  pix_merchant_name?: string | null;
+  /** Cidade do recebedor no BR Code (campo 60, até 15 caracteres). */
+  pix_merchant_city?: string | null;
+  /**
+   * Conta de recebimento de gateway legada (migração 20261110000027) — mantida
+   * apenas para leitura de bases antigas. Não é mais usada pelo checkout.
    */
   asaas_account_id?: string | null;
-  /** Wallet ID da subconta Asaas — destino dos splits de pagamento. */
+  /** Wallet de recebimento legada (migração 20261110000027). */
   asaas_wallet_id?: string | null;
-  /** Snapshot dos dados de recebimento enviados ao Asaas (formulário). */
-  asaas_subaccount?: AsaasSubaccountProfile | null;
-  /** Chave PIX de resgate informada pelo lojista. */
-  pix_key?: string | null;
-  /** Liga/desliga o PIX online no cardápio (Split de Pagamentos). */
-  accept_pix_online?: boolean | null;
   /**
    * Atendente virtual de IA no WhatsApp (migração
    * 20261111000005_add_ai_whatsapp_assistant).
@@ -714,12 +723,20 @@ export interface StorefrontInfo {
    */
   direct_whatsapp_checkout?: boolean;
   /**
-   * PIX Online (Split Asaas — migração 20261110000027). Já vem "efetivo" de
-   * `/api/menu`: `true` somente quando a loja conectou a subconta
-   * (`asaas_account_id`) e ligou "Aceitar PIX Online" no painel.
+   * Pix Direto (migração 20261130000001). `pix_enabled` já vem “efetivo” de
+   * `/api/menu`: `true` somente quando a loja ligou a chave no painel E tem uma
+   * `pix_key` válida cadastrada. Com isso o checkout monta o BR Code na hora.
    * Ausente = desligado.
    */
-  accept_pix_online?: boolean;
+  pix_enabled?: boolean;
+  /** Tipo da chave Pix (`cpf` | `cnpj` | `email` | `phone` | `random`). */
+  pix_key_type?: PixKeyType | string | null;
+  /** Chave Pix normalizada da loja (destino do pagamento). */
+  pix_key?: string | null;
+  /** Nome do recebedor exibido no app do banco (campo 59 do BR Code). */
+  pix_merchant_name?: string | null;
+  /** Cidade do recebedor (campo 60 do BR Code). */
+  pix_merchant_city?: string | null;
   /** Telefone de contato (fallback quando `whatsapp` não existe). */
   phone: string | null;
   /** Taxa de entrega padrão cobrada no checkout. */

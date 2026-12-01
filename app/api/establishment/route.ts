@@ -32,6 +32,13 @@ import {
   MAX_CARD_BRAND_NAME_LENGTH,
   normalizeCardBrands,
 } from "@/lib/cardBrands";
+import {
+  PIX_MERCHANT_CITY_MAX_LENGTH,
+  PIX_MERCHANT_NAME_MAX_LENGTH,
+  isPixKeyType,
+  normalizePixKey,
+  sanitizePixText,
+} from "@/lib/pix/brcode";
 
 /** Campos aceitos no body do PUT /api/establishment. */
 export interface IdentityUpdate {
@@ -106,6 +113,20 @@ export interface IdentityUpdate {
    * migração 20261110000006). String vazia (ou `null`) limpa o campo.
    */
   whatsapp?: string | null;
+  /**
+   * Pix Direto (migração 20261130000001): liga/desliga a opção no checkout.
+   * Ao ligar, a requisição precisa trazer também `pix_key_type` e `pix_key`
+   * válidos — o BR Code é montado com a chave da própria loja.
+   */
+  pix_enabled?: boolean;
+  /** Tipo da chave Pix (`cpf` | `cnpj` | `email` | `phone` | `random`). */
+  pix_key_type?: string | null;
+  /** Chave Pix em texto livre — o servidor normaliza antes de gravar. */
+  pix_key?: string | null;
+  /** Nome do recebedor no app do banco (campo 59 do BR Code). */
+  pix_merchant_name?: string | null;
+  /** Cidade do recebedor no app do banco (campo 60 do BR Code). */
+  pix_merchant_city?: string | null;
 }
 
 /** Limite de caracteres espelhado no formulário do painel. */
@@ -149,6 +170,18 @@ const DIRECT_CHECKOUT_FIELDS = ["direct_whatsapp_checkout"] as const;
 
 const DIRECT_CHECKOUT_SQL =
   "alter table public.establishments add column if not exists direct_whatsapp_checkout boolean not null default false;";
+
+/** Colunas da migração 20261130000001 (Pix Direto com a chave da loja). */
+const PIX_DIRECT_FIELDS = [
+  "pix_enabled",
+  "pix_key_type",
+  "pix_key",
+  "pix_merchant_name",
+  "pix_merchant_city",
+] as const;
+
+const PIX_DIRECT_SQL =
+  "alter table public.establishments add column if not exists pix_enabled boolean not null default false, add column if not exists pix_key_type text, add column if not exists pix_key text, add column if not exists pix_merchant_name text, add column if not exists pix_merchant_city text;";
 
 function isMissingEstimateColumn(
   error: { code?: string | null; message?: string | null } | null
@@ -293,6 +326,19 @@ function isMissingAcceptedCardBrandsColumn(
   const message = error?.message ?? "";
   return (
     /accepted_credit_brands|accepted_debit_brands/i.test(message) &&
+    (/does not exist/i.test(message) || /could not find/i.test(message))
+  );
+}
+
+/** Colunas do Pix Direto ainda não migradas (migração 20261130000001)? */
+function isMissingPixDirectColumn(
+  error: { code?: string | null; message?: string | null } | null
+): boolean {
+  const message = error?.message ?? "";
+  return (
+    /pix_enabled|pix_key_type|pix_merchant_name|pix_merchant_city/i.test(
+      message
+    ) &&
     (/does not exist/i.test(message) || /could not find/i.test(message))
   );
 }
@@ -585,6 +631,110 @@ export async function PUT(request: Request) {
     updateFields.accepted_debit_brands = parsed.value;
   }
 
+  // ---- Pix Direto (migração 20261130000001) --------------------------------
+  // A loja recebe na própria chave Pix: nada de subconta/gateway. A chave é
+  // normalizada aqui (CPF/CNPJ só dígitos, telefone com +55, e-mail minúsculo,
+  // aleatória em UUID) para que o BR Code montado no checkout seja idêntico ao
+  // que o banco valida.
+  if (body.pix_key_type !== undefined) {
+    if (body.pix_key_type === null || body.pix_key_type === "") {
+      updateFields.pix_key_type = null;
+    } else if (isPixKeyType(body.pix_key_type)) {
+      updateFields.pix_key_type = body.pix_key_type;
+    } else {
+      return NextResponse.json(
+        {
+          error:
+            "Tipo de chave Pix inválido. Use cpf, cnpj, email, phone ou random.",
+        },
+        { status: 400 }
+      );
+    }
+  }
+  if (body.pix_key !== undefined) {
+    if (body.pix_key !== null && typeof body.pix_key !== "string") {
+      return NextResponse.json(
+        { error: "A chave Pix deve ser informada como texto." },
+        { status: 400 }
+      );
+    }
+    const rawKey = typeof body.pix_key === "string" ? body.pix_key.trim() : "";
+    updateFields.pix_key = rawKey === "" ? null : rawKey;
+  }
+  if (body.pix_merchant_name !== undefined) {
+    if (
+      body.pix_merchant_name !== null &&
+      typeof body.pix_merchant_name !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "O nome do recebedor deve ser informado como texto." },
+        { status: 400 }
+      );
+    }
+    // Mesma normalização aplicada ao campo 59 do BR Code (sem acentos, caixa
+    // alta) — o que o lojista vê salvo é o que aparece no app do banco.
+    updateFields.pix_merchant_name =
+      sanitizePixText(body.pix_merchant_name, PIX_MERCHANT_NAME_MAX_LENGTH) ||
+      null;
+  }
+  if (body.pix_merchant_city !== undefined) {
+    if (
+      body.pix_merchant_city !== null &&
+      typeof body.pix_merchant_city !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "A cidade do recebedor deve ser informada como texto." },
+        { status: 400 }
+      );
+    }
+    updateFields.pix_merchant_city =
+      sanitizePixText(body.pix_merchant_city, PIX_MERCHANT_CITY_MAX_LENGTH) ||
+      null;
+  }
+  if (body.pix_enabled !== undefined) {
+    if (typeof body.pix_enabled !== "boolean") {
+      return NextResponse.json(
+        { error: "pix_enabled deve ser true ou false." },
+        { status: 400 }
+      );
+    }
+    updateFields.pix_enabled = body.pix_enabled;
+  }
+  if ("pix_key" in updateFields || "pix_enabled" in updateFields) {
+    const payloadKey = updateFields.pix_key;
+    const payloadKeyType = updateFields.pix_key_type;
+    if (updateFields.pix_enabled === true) {
+      // Ativar sem chave deixaria o checkout mostrando uma opção inutilizável.
+      if (
+        !isPixKeyType(payloadKeyType) ||
+        typeof payloadKey !== "string" ||
+        !normalizePixKey(payloadKeyType, payloadKey)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Para ativar o Pix Direto informe o tipo e uma chave Pix válida.",
+          },
+          { status: 400 }
+        );
+      }
+      updateFields.pix_key = normalizePixKey(payloadKeyType, payloadKey);
+    } else if (
+      isPixKeyType(payloadKeyType) &&
+      typeof payloadKey === "string" &&
+      payloadKey !== ""
+    ) {
+      const normalizedKey = normalizePixKey(payloadKeyType, payloadKey);
+      if (!normalizedKey) {
+        return NextResponse.json(
+          { error: "Chave Pix inválida para o tipo escolhido." },
+          { status: 400 }
+        );
+      }
+      updateFields.pix_key = normalizedKey;
+    }
+  }
+
   // ---- Entrega e frete (migração 20261110000014) --------------------------
   if (body.delivery_type !== undefined) {
     if (body.delivery_type !== "fixed" && body.delivery_type !== "distance") {
@@ -811,7 +961,7 @@ export async function PUT(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Informe ao menos um campo: `name`, `description`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `logo_url`, `banner_url` ou configurações de entrega.",
+          "Informe ao menos um campo: `name`, `description`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `pix_enabled`, `pix_key_type`, `pix_key`, `pix_merchant_name`, `pix_merchant_city`, `logo_url`, `banner_url` ou configurações de entrega.",
       },
       { status: 400 }
     );
@@ -888,6 +1038,9 @@ export async function PUT(request: Request) {
   const hasAcceptedCardBrands =
     "accepted_credit_brands" in updateFields ||
     "accepted_debit_brands" in updateFields;
+  // Pix Direto (migração 20261130000001) — mesma tolerância: base legada sem as
+  // colunas salva o restante do formulário e avisa via `warning`.
+  const hasPixDirect = PIX_DIRECT_FIELDS.some((field) => field in updateFields);
   // Número da loja (coluna `whatsapp`, migração 20261110000006) — base legada
   // sem a coluna não pode derrubar o restante do formulário.
   const hasWhatsAppNumber = "whatsapp" in updateFields;
@@ -1046,6 +1199,35 @@ export async function PUT(request: Request) {
             "As colunas de bandeiras de cartão ainda não existem no banco. Execute a " +
             "migração 20261116000001_add_card_brands.sql no SQL Editor do Supabase. " +
             `SQL: ${ACCEPTED_CARD_BRANDS_SQL}`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (updateError && hasPixDirect && isMissingPixDirectColumn(updateError)) {
+    const rest: Record<string, unknown> = { ...currentFields };
+    for (const field of PIX_DIRECT_FIELDS) delete rest[field];
+
+    if (Object.keys(rest).length > 0) {
+      currentFields = rest;
+      ({ data: updated, error: updateError } = await runUpdate(
+        rest,
+        "description" in rest,
+        "opening_hours" in rest
+      ));
+      const pixDirectWarning =
+        "O Pix Direto ainda não foi gravado: as colunas da migração " +
+        "20261130000001_add_pix_direct_to_establishments.sql não existem. " +
+        `Execute no SQL Editor do Supabase: ${PIX_DIRECT_SQL}`;
+      warning = warning ? `${warning} ${pixDirectWarning}` : pixDirectWarning;
+    } else {
+      return NextResponse.json(
+        {
+          error:
+            "As colunas do Pix Direto ainda não existem no banco. Execute a " +
+            "migração 20261130000001_add_pix_direct_to_establishments.sql no SQL Editor do Supabase. " +
+            `SQL: ${PIX_DIRECT_SQL}`,
         },
         { status: 400 }
       );
@@ -1264,6 +1446,8 @@ export async function PUT(request: Request) {
     // 20261116000001) — mesmo tratamento.
     "accepted_credit_brands",
     "accepted_debit_brands",
+    // Pix Direto (migração 20261130000001) — mesmo tratamento.
+    ...PIX_DIRECT_FIELDS,
   ]) {
     if (field in currentFields) {
       deliveryUpdates[field] = currentFields[field];

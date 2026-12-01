@@ -20,6 +20,7 @@ import {
   CARD_PAYMENT_METHOD,
   cardPaymentDetailLabel,
 } from "@/lib/cardBrands";
+import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
 
 interface OrderCardProps {
   order: PanelOrder;
@@ -166,6 +167,10 @@ export function OrderCard({
               ⏱ Previsão: {estimateLabel}
             </p>
           )}
+          {/*
+           * Legado: pedidos do antigo PIX Online (webhook Asaas) ainda mostram o
+           * estado do pagamento no card.
+           */}
           {order.payment_method === "pix_online" && (
             <p
               className={`mt-1 text-[11px] font-bold ${
@@ -177,6 +182,23 @@ export function OrderCard({
               {order.payment_status === "pago"
                 ? "✓ PIX pago"
                 : "PIX aguardando pagamento"}
+            </p>
+          )}
+          {/*
+           * Pix Direto: o dinheiro cai na conta da loja, então quem confirma o
+           * recebimento é ela — o card precisa lembrar de conferir o extrato.
+           */}
+          {order.payment_method === PIX_DIRECT_PAYMENT_METHOD && (
+            <p
+              className={`mt-1 text-[11px] font-bold ${
+                order.payment_status === "pago"
+                  ? "text-emerald-600"
+                  : "text-emerald-700"
+              }`}
+            >
+              {order.payment_status === "pago"
+                ? "✓ Pix Direto confirmado"
+                : "⚡ Pix Direto — conferir no banco"}
             </p>
           )}
           {order.payment_method === MEAL_VOUCHER_PAYMENT_METHOD && (

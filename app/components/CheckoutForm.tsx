@@ -59,10 +59,12 @@ import {
 import { WhatsAppSendHint } from "@/app/components/WhatsAppSendHint";
 import { AddressAutocomplete } from "@/app/components/AddressAutocomplete";
 import { useIsMounted } from "@/app/components/useIsMounted";
+import { PixDirectDialog } from "@/app/components/PixDirectDialog";
 import {
-  PixPaymentDialog,
-  type PixPaymentDialogStatus,
-} from "@/app/components/PixPaymentDialog";
+  buildPixBrCode,
+  PIX_DIRECT_PAYMENT_METHOD,
+  type PixBrCode,
+} from "@/lib/pix/brcode";
 import { isValidCpfCnpj } from "@/lib/billing";
 import {
   isGooglePlacesEnabled,
@@ -73,28 +75,20 @@ type PaymentMethod =
   | "pix"
   | "cartao"
   | "dinheiro"
-  | "pix_online"
+  | "pix_direto"
   | "vale_refeicao";
 
-/** Estado da cobrança PIX Online exibida no checkout. */
-interface PixCheckoutState {
+/** Estado do Pix Direto exibido no checkout (BR Code + total confirmado). */
+interface PixDirectCheckoutState {
   orderId: string;
   total: number;
-  status: PixPaymentDialogStatus;
-  payload: string | null;
-  /** QR Code PNG em base64 (sem prefixo `data:`). */
-  encodedImage: string | null;
-  error: string | null;
-  /** Validade do QR Code em ISO (null = sem validade informada). */
-  expiresAt: string | null;
-  /** Rótulo da taxa retida pela plataforma (transparência). */
-  platformFeeLabel: string;
+  brcode: PixBrCode;
 }
 
 interface DeliveryForm {
   nome: string;
   telefone: string;
-  /** CPF/CNPJ do pagador — obrigatório no PIX Online (Asaas). */
+  /** CPF/CNPJ do pagador — opcional em todas as formas de pagamento. */
   documento: string;
   cep: string;
   rua: string;
@@ -284,27 +278,63 @@ const ADDRESS_FIELDS: ReadonlySet<keyof DeliveryForm> = new Set([
   "complemento",
 ]);
 
-const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; hint: string }[] =
-  [
-    { value: "pix", label: "Pix", hint: "Aprovação na hora" },
-    { value: "cartao", label: "Cartão na Entrega", hint: "Crédito ou débito" },
-    { value: "dinheiro", label: "Dinheiro", hint: "Pague ao entregador" },
-  ];
+/**
+ * Uma opção de "Forma de Pagamento" no checkout.
+ *
+ * `label` é o nome curto da forma (Pix, Cartão, Dinheiro) e `hint` é o subtítulo
+ * que diz **como/onde** o cliente paga. É o subtítulo que diferencia as duas
+ * opções de Pix: "Pague agora por aqui" abre o QR Code no checkout, enquanto
+ * "Pagamento na entrega" é o Pix pago direto para a loja na hora da entrega.
+ */
+type PaymentOption = { value: PaymentMethod; label: string; hint: string };
 
 /**
- * PIX Online (Split Asaas) — exibido apenas quando a loja conectou a subconta
- * e ligou "Aceitar PIX Online" no painel (`StorefrontInfo.accept_pix_online`
- * já chega efetivo de `/api/menu`). O cliente paga pelo app do banco e a
- * confirmação chega automaticamente pelo webhook.
+ * Cartão na entrega. Ao selecionar, o **próprio box da opção** expande com a
+ * escolha crédito/débito, a bandeira e o aviso da maquininha — o entregador leva
+ * a maquininha e passa o cartão na hora.
  */
-const PIX_ONLINE_OPTION: {
-  value: PaymentMethod;
-  label: string;
-  hint: string;
-} = {
-  value: "pix_online",
-  label: "PIX Online",
-  hint: "Pague agora pelo app do banco",
+const CARD_PAYMENT_OPTION: PaymentOption = {
+  value: "cartao",
+  label: "Cartão de crédito ou débito",
+  hint: "Pagamento na entrega",
+};
+
+/** Dinheiro na entrega (o campo de troco expande dentro do próprio box). */
+const CASH_PAYMENT_OPTION: PaymentOption = {
+  value: "dinheiro",
+  label: "Dinheiro",
+  hint: "Pagamento na entrega",
+};
+
+/**
+ * Pix pago **na entrega**: o cliente transfere para a loja no momento em que
+ * recebe o pedido. Nada é cobrado online e nenhum QR Code é aberto no checkout
+ * — por isso o subtítulo precisa deixar claro que o pagamento é presencial.
+ *
+ * `value: "pix"` é o código histórico de `orders.payment_method` para o Pix
+ * pago na entrega; o Pix que abre o QR Code usa `pix_direto`.
+ */
+const PIX_ON_DELIVERY_OPTION: PaymentOption = {
+  value: "pix",
+  label: "Pix",
+  hint: "Pagamento na entrega",
+};
+
+/**
+ * Pix Direto — exibido apenas quando a loja ligou o recurso e cadastrou uma
+ * chave Pix válida (`StorefrontInfo.pix_enabled` já chega efetivo de
+ * `/api/menu`). O BR Code é montado no navegador com a chave da própria loja:
+ * o valor cai direto na conta dela e a confirmação é manual (extrato do banco).
+ *
+ * O rótulo é o mesmo do "Pix na entrega" ("Pix"): o que separa as duas opções é
+ * o subtítulo — "Pague agora por aqui" abre o QR Code, "Pagamento na entrega"
+ * não abre nada. Os `value` continuam distintos (`pix_direto` × `pix`), então o
+ * fluxo de pagamento só é disparado no primeiro.
+ */
+const PIX_DIRECT_OPTION: PaymentOption = {
+  value: PIX_DIRECT_PAYMENT_METHOD,
+  label: "Pix",
+  hint: "Pague agora por aqui",
 };
 
 /**
@@ -314,15 +344,21 @@ const PIX_ONLINE_OPTION: {
  * `establishments.accepted_meal_vouchers` (migração 20261111000004). Nada é
  * cobrado online: o entregador leva a maquininha e passa o cartão do cliente.
  */
-const MEAL_VOUCHER_OPTION: {
-  value: PaymentMethod;
-  label: string;
-  hint: string;
-} = {
+const MEAL_VOUCHER_OPTION: PaymentOption = {
   value: MEAL_VOUCHER_PAYMENT_METHOD,
   label: "Vale-Refeição / Alimentação",
   hint: "Pague na entrega com o cartão de vale",
 };
+
+/**
+ * Classes do painel que expande **dentro** do box da forma de pagamento quando
+ * ela está selecionada (separador sutil + respiro interno). Usado por todas as
+ * opções que têm conteúdo extra: cartão (tipo/bandeira), dinheiro (troco), vale
+ * (bandeira) e Pix (avisos). Sem seleção, nada é renderizado — o box fica
+ * compacto.
+ */
+const PAYMENT_DETAILS_CLASS =
+  "border-t border-gray-200/80 px-3.5 pb-3.5 pt-3 dark:border-gray-700/60";
 
 const formatBRL = (value: number) =>
   `R$ ${value.toFixed(2).replace(".", ",")}`;
@@ -454,8 +490,11 @@ export function CheckoutForm({ slug }: { slug?: string }) {
    * escolheu uma sugestão). Daí em diante o formulário é a fonte da verdade: o
    * endereço da sacola deixa de ser importado. Sem isso, limpar um campo fazia
    * o bloco de sincronização devolver o valor antigo — e a confirmação junto.
+   *
+   * É estado (e não ref) porque o bloco de sincronização lê esse valor durante
+   * o render: ler ref em render é o que o React não garante.
    */
-  const addressEditedRef = useRef(false);
+  const [addressEdited, setAddressEdited] = useState(false);
 
   // O contexto do carrinho pode hidratar depois deste componente (localStorage).
   // Quando isso acontece, leva o endereço usado no frete para o formulário uma
@@ -463,7 +502,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   const [syncedCartAddress, setSyncedCartAddress] = useState(deliveryAddress);
   if (deliveryAddress !== syncedCartAddress) {
     setSyncedCartAddress(deliveryAddress);
-    if (deliveryAddress && !addressEditedRef.current) {
+    if (deliveryAddress && !addressEdited) {
       setForm((prev) => ({
         ...prev,
         cep:
@@ -492,11 +531,8 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   // 20261116000001). Ficam vazios quando a loja ainda não configurou bandeiras.
   const [cardType, setCardType] = useState<CardType | "">("");
   const [cardBrand, setCardBrand] = useState("");
-  // PIX Online (Split Asaas): cobrança em exibição e ciclo de confirmação.
-  const [pixPayment, setPixPayment] = useState<PixCheckoutState | null>(null);
-  const [pixCopied, setPixCopied] = useState(false);
-  // Relógio do cronômetro do QR Code (atualiza 1x por segundo enquanto espera).
-  const [pixNow, setPixNow] = useState(() => Date.now());
+  // Pix Direto: BR Code da loja em exibição (null = checkout normal).
+  const [pixDirect, setPixDirect] = useState<PixDirectCheckoutState | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderConfirmed, setOrderConfirmed] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -552,7 +588,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   }, []);
   // Rastreia se já houve itens para só redirecionar quando o carrinho ESVAZIAR.
   const hadItems = useRef(false);
-  // PIX Online: depois que o carrinho é limpo a tela de pagamento assume — este
+  // Pix Direto: depois que o carrinho é limpo a tela de pagamento assume — este
   // ref impede o redirecionamento automático para o cardápio enquanto o fluxo
   // de pagamento/acompanhamento está ativo.
   const pixFlowDone = useRef(false);
@@ -584,10 +620,26 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     useState<StorefrontMenu["establishment"] | null>(null);
   const [menuMetaError, setMenuMetaError] = useState<string | null>(null);
 
-  // ---- PIX Online (Split Asaas) -------------------------------------------
-  // `accept_pix_online` já vem "efetivo" de /api/menu (loja conectada + chave
-  // ligada); sem isso a opção nem aparece no checkout.
-  const pixOnlineAvailable = establishment?.accept_pix_online === true;
+  // ---- Pix Direto ---------------------------------------------------------
+  // `pix_enabled` já vem "efetivo" de /api/menu (loja ligou a chave E tem uma
+  // chave Pix válida); sem isso a opção nem aparece no checkout.
+  const pixDirectAvailable = establishment?.pix_enabled === true;
+
+  /**
+   * BR Code montado com a chave da loja para o total confirmado pela API.
+   * `null` = chave inválida (a opção nem deveria aparecer) ou loja sem Pix.
+   */
+  const buildStorePixBrCode = (txid: string, total: number): PixBrCode | null => {
+    if (!establishment) return null;
+    return buildPixBrCode({
+      keyType: establishment.pix_key_type,
+      key: establishment.pix_key,
+      merchantName: establishment.pix_merchant_name ?? establishment.name,
+      merchantCity: establishment.pix_merchant_city,
+      amount: total,
+      txid,
+    });
+  };
 
   // ---- Vale-Refeição / Alimentação na entrega -----------------------------
   // `accepted_meal_vouchers` já chega normalizado de `/api/menu`. Sem nenhuma
@@ -630,40 +682,36 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   }, [cardType, creditBrandOptions, debitBrandOptions]);
 
   const paymentOptions = useMemo(() => {
-    // Formas presenciais primeiro (PIX na hora, cartão e dinheiro na entrega,
-    // vale na entrega); o PIX Online fica por último.
-    // Na retirada o pagamento acontece no balcão — os textos deixam isso claro.
-    const localOptions = isPickup
-      ? PAYMENT_OPTIONS.map((option) => {
-          if (option.value === "cartao") {
-            return {
-              ...option,
-              label: "Cartão",
-              hint: "Crédito ou débito no balcão",
-            };
-          }
-          if (option.value === "dinheiro") {
-            return { ...option, hint: "Pague na retirada" };
-          }
-          return option;
-        })
-      : PAYMENT_OPTIONS;
-    const mealVoucherOption = isPickup
-      ? {
-          ...MEAL_VOUCHER_OPTION,
-          hint: "Pague na retirada com o cartão de vale",
-        }
-      : MEAL_VOUCHER_OPTION;
+    // Ordem: Pix para pagar agora (só quando a loja oferece o recurso) e depois
+    // as formas presenciais — cartão, dinheiro e Pix na entrega (o vale-refeição,
+    // quando a loja aceita, fecha a lista). Na retirada o pagamento acontece no
+    // balcão, então o subtítulo acompanha ("Pagamento na retirada").
+    const presencialHint = isPickup
+      ? "Pagamento na retirada"
+      : "Pagamento na entrega";
 
-    const withMealVoucher = mealVoucherAvailable
-      ? [...localOptions, mealVoucherOption]
-      : localOptions;
-    return pixOnlineAvailable
-      ? [...withMealVoucher, PIX_ONLINE_OPTION]
-      : withMealVoucher;
-  }, [mealVoucherAvailable, pixOnlineAvailable, isPickup]);
-  // A loja desligou o PIX Online com o checkout aberto: limpa a seleção.
-  if (payment === "pix_online" && establishment && !pixOnlineAvailable) {
+    const options: PaymentOption[] = pixDirectAvailable ? [PIX_DIRECT_OPTION] : [];
+    options.push(
+      { ...CARD_PAYMENT_OPTION, hint: presencialHint },
+      { ...CASH_PAYMENT_OPTION, hint: presencialHint },
+      { ...PIX_ON_DELIVERY_OPTION, hint: presencialHint }
+    );
+
+    if (mealVoucherAvailable) {
+      options.push(
+        isPickup
+          ? {
+              ...MEAL_VOUCHER_OPTION,
+              hint: "Pague na retirada com o cartão de vale",
+            }
+          : MEAL_VOUCHER_OPTION
+      );
+    }
+
+    return options;
+  }, [mealVoucherAvailable, pixDirectAvailable, isPickup]);
+  // A loja desligou o Pix Direto com o checkout aberto: limpa a seleção.
+  if (payment === PIX_DIRECT_PAYMENT_METHOD && establishment && !pixDirectAvailable) {
     setPayment("");
   }
   // A loja parou de aceitar vale na entrega (ou a bandeira escolhida saiu da
@@ -686,60 +734,6 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       setCardBrand("");
     }
   }
-
-  /** Segundos restantes do QR Code (recalculado a cada segundo). */
-  const pixRemainingSeconds = useMemo(() => {
-    const expiresAt = pixPayment?.expiresAt;
-    if (!expiresAt) return null;
-    const expiry = Date.parse(expiresAt);
-    if (Number.isNaN(expiry)) return null;
-    return Math.max(0, Math.floor((expiry - pixNow) / 1000));
-  }, [pixPayment?.expiresAt, pixNow]);
-
-  // Cronômetro ativo apenas enquanto aguarda o pagamento.
-  useEffect(() => {
-    if (pixPayment?.status !== "waiting") return;
-    setPixNow(Date.now());
-    const id = window.setInterval(() => setPixNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [pixPayment?.status]);
-
-  // Polling de confirmação: o webhook do Asaas é a fonte primária; este ciclo
-  // é fallback (e cobre ambientes onde o webhook ainda não foi configurado).
-  useEffect(() => {
-    const orderId = pixPayment?.orderId;
-    if (!orderId || pixPayment?.status !== "waiting") return;
-    let cancelled = false;
-    const check = async () => {
-      try {
-        const res = await fetch(
-          `/api/asaas/pix-payment?order_id=${encodeURIComponent(orderId)}`,
-          { cache: "no-store" }
-        );
-        const data = (await res.json().catch(() => ({}))) as { paid?: boolean };
-        if (cancelled || data.paid !== true) return;
-        setPixPayment((prev) =>
-          prev && prev.orderId === orderId ? { ...prev, status: "paid" } : prev
-        );
-      } catch {
-        /* polling silencioso — tenta de novo no próximo ciclo */
-      }
-    };
-    const id = window.setInterval(check, 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [pixPayment?.orderId, pixPayment?.status]);
-
-  // Pagamento confirmado: leva o cliente para o acompanhamento do pedido.
-  useEffect(() => {
-    if (pixPayment?.status !== "paid") return;
-    const orderId = pixPayment.orderId;
-    pixFlowDone.current = true;
-    const id = window.setTimeout(() => router.replace(`/pedido/${orderId}`), 1800);
-    return () => window.clearTimeout(id);
-  }, [pixPayment?.status, pixPayment?.orderId, router]);
 
   // Cotação de entrega feita no servidor (fonte da verdade da taxa).
   // O estado é "chaveado" por loja+endereço: cotações antigas deixam de ser
@@ -775,11 +769,16 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   });
 
   // A sacola pode hidratar depois do checkout (localStorage): aproveita as
-  // coordenadas guardadas quando o formulário ainda não tem uma seleção.
-  useEffect(() => {
-    if (!deliveryAddress) return;
-    setDeliveryPoint((prev) => prev ?? toDeliveryPoint(deliveryAddress));
-  }, [deliveryAddress]);
+  // coordenadas guardadas quando o formulário ainda não tem uma seleção. O
+  // ajuste acontece durante o render (mesmo padrão de `syncedCartAddress`), o
+  // que dispensa um efeito cujo único papel é copiar dado externo para o estado.
+  const [cartPointSyncedFrom, setCartPointSyncedFrom] = useState(deliveryAddress);
+  if (deliveryAddress !== cartPointSyncedFrom) {
+    setCartPointSyncedFrom(deliveryAddress);
+    if (deliveryAddress) {
+      setDeliveryPoint((prev) => prev ?? toDeliveryPoint(deliveryAddress));
+    }
+  }
 
   /**
    * Loja alvo do checkout — o SELETOR da loja, não o id já resolvido:
@@ -1302,10 +1301,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     const establishmentKey = establishmentId ?? slug ?? null;
     if (!establishmentKey || !loyaltyPhoneReady) {
       loyaltySeq.current += 1;
-      setLoyaltyStatus(null);
-      setLoyaltyRedeem(false);
-      setIsLoadingLoyalty(false);
-      return;
+      // Reset agendado (não síncrono no corpo do efeito) — o React Compiler
+      // sinaliza setState síncrono aqui e o resultado visual é o mesmo.
+      const resetTimer = window.setTimeout(() => {
+        setLoyaltyStatus(null);
+        setLoyaltyRedeem(false);
+        setIsLoadingLoyalty(false);
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
     }
 
     const seq = ++loyaltySeq.current;
@@ -1382,27 +1385,32 @@ export function CheckoutForm({ slug }: { slug?: string }) {
    * produto ou combinar itens — o servidor revalida a lista no pedido.
    */
   useEffect(() => {
-    if (!loyaltyStatus?.free_product) {
-      setLoyaltyRewardPicks([]);
-      return;
-    }
-    const products = loyaltyStatus.free_products ?? [];
-    if (products.length === 0) {
-      setLoyaltyRewardPicks([]);
-      return;
-    }
-    const quantity = Math.max(1, loyaltyStatus.free_product_quantity ?? 1);
-    setLoyaltyRewardPicks((prev) => {
-      const next = Array.from({ length: quantity }, (_, index) => {
-        const current = prev[index];
-        return current && products.some((product) => product.id === current)
-          ? current
-          : products[0].id;
+    // Ajuste agendado (fora do corpo do efeito, como o React Compiler pede):
+    // reidrata a lista de prêmios quando o programa/resposta mudam.
+    const timer = window.setTimeout(() => {
+      if (!loyaltyStatus?.free_product) {
+        setLoyaltyRewardPicks([]);
+        return;
+      }
+      const products = loyaltyStatus.free_products ?? [];
+      if (products.length === 0) {
+        setLoyaltyRewardPicks([]);
+        return;
+      }
+      const quantity = Math.max(1, loyaltyStatus.free_product_quantity ?? 1);
+      setLoyaltyRewardPicks((prev) => {
+        const next = Array.from({ length: quantity }, (_, index) => {
+          const current = prev[index];
+          return current && products.some((product) => product.id === current)
+            ? current
+            : products[0].id;
+        });
+        const unchanged =
+          next.length === prev.length && next.every((id, i) => id === prev[i]);
+        return unchanged ? prev : next;
       });
-      const unchanged =
-        next.length === prev.length && next.every((id, i) => id === prev[i]);
-      return unchanged ? prev : next;
-    });
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loyaltyStatus]);
 
   // Pedido mínimo da loja (`establishments.min_order_value`): compara o
@@ -1453,9 +1461,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
 
   // Se o carrinho esvaziar após ter itens (ex: removendo tudo), volta ao cardápio.
   // Não redireciona quem abre o checkout já vazio (mostra estado vazio) nem o
-  // fluxo de PIX Online (o carrinho é limpo antes de exibir o QR Code).
+  // fluxo do Pix Direto (o carrinho é limpo antes de exibir o QR Code).
   useEffect(() => {
-    if (!isHydrated || orderConfirmed || pixPayment || pixFlowDone.current) return;
+    if (!isHydrated || orderConfirmed || pixDirect || pixFlowDone.current) return;
     if (effectiveCount > 0) {
       hadItems.current = true;
       return;
@@ -1463,14 +1471,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     if (hadItems.current && effectiveCount === 0) {
       router.replace(backHref);
     }
-  }, [isHydrated, orderConfirmed, pixPayment, effectiveCount, router, backHref]);
+  }, [isHydrated, orderConfirmed, pixDirect, effectiveCount, router, backHref]);
 
   const updateField = (field: keyof DeliveryForm, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
     // Edição manual do endereço: o formulário passa a ser a fonte da verdade e a
     // sacola não reimporta mais nada (nem devolve o que acabou de ser limpo).
     if (ADDRESS_FIELDS.has(field)) {
-      addressEditedRef.current = true;
+      setAddressEdited(true);
     }
     // Campo de rua limpo: o cliente está começando um endereço novo. A partir
     // daqui a escolha da sugestão volta a ser obrigatória (lojas por km), pois
@@ -1547,7 +1555,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     // Sugestão escolhida = localização confirmada (vale para a validação e
     // para o feedback visual, mesmo quando o Google não devolve coordenadas).
     // Também encerra a importação da sacola: o endereço atual veio do Google.
-    addressEditedRef.current = true;
+    setAddressEdited(true);
     setAddressConfirmed(true);
 
     if (address.latitude != null && address.longitude != null) {
@@ -1593,133 +1601,12 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     }));
   };
 
-  /**
-   * Cria (ou reaproveita) a cobrança PIX no Asaas para um pedido já gravado.
-   *
-   * `refresh` força uma cobrança nova — usado quando o QR Code expira.
-   */
-  const requestPixPayment = async (
-    orderId: string,
-    totalValue: number,
-    refresh = false
-  ) => {
-    setPixCopied(false);
-    setPixPayment((prev) => ({
-      orderId,
-      total: totalValue,
-      status: "loading",
-      payload: prev?.orderId === orderId ? prev.payload : null,
-      encodedImage: prev?.orderId === orderId ? prev.encodedImage : null,
-      error: null,
-      expiresAt: prev?.orderId === orderId ? prev.expiresAt : null,
-      platformFeeLabel: prev?.platformFeeLabel ?? "R$ 0,50",
-    }));
-
-    try {
-      const res = await fetch("/api/asaas/pix-payment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ order_id: orderId, refresh }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        paid?: boolean;
-        payload?: string;
-        encoded_image?: string;
-        expires_at?: string | null;
-        platform_fee_label?: string;
-      };
-
-      if (data.paid === true) {
-        setPixPayment((prev) =>
-          prev && prev.orderId === orderId ? { ...prev, status: "paid" } : prev
-        );
-        return;
-      }
-
-      if (!res.ok || typeof data.payload !== "string" || !data.payload) {
-        throw new Error(data.error ?? "Não foi possível gerar o PIX Online.");
-      }
-
-      setPixPayment((prev) =>
-        prev && prev.orderId === orderId
-          ? {
-              ...prev,
-              status: "waiting",
-              payload: data.payload ?? null,
-              encodedImage:
-                typeof data.encoded_image === "string"
-                  ? data.encoded_image
-                  : null,
-              expiresAt:
-                typeof data.expires_at === "string" ? data.expires_at : null,
-              platformFeeLabel:
-                typeof data.platform_fee_label === "string"
-                  ? data.platform_fee_label
-                  : prev.platformFeeLabel,
-              error: null,
-            }
-          : prev
-      );
-    } catch (err) {
-      setPixPayment((prev) =>
-        prev && prev.orderId === orderId
-          ? {
-              ...prev,
-              status: "error",
-              error:
-                err instanceof Error
-                  ? err.message
-                  : "Não foi possível gerar o PIX Online.",
-            }
-          : prev
-      );
-    }
-  };
-
-  /** Copia o Pix Copia e Cola (com fallback para navegadores antigos). */
-  const handleCopyPix = async () => {
-    const payload = pixPayment?.payload;
-    if (!payload) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(payload);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = payload;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
-      }
-      setPixCopied(true);
-      window.setTimeout(() => setPixCopied(false), 4000);
-    } catch {
-      setPixCopied(false);
-    }
-  };
-
-  /** Fecha o pagamento e segue para o acompanhamento (pagamento pendente). */
-  const handleClosePix = () => {
-    const orderId = pixPayment?.orderId;
+  /** Fecha o Pix Direto e segue para o acompanhamento (pagamento pendente). */
+  const handleClosePixDirect = () => {
+    const orderId = pixDirect?.orderId;
     pixFlowDone.current = true;
-    setPixPayment(null);
+    setPixDirect(null);
     if (orderId) router.replace(`/pedido/${orderId}`);
-  };
-
-  /** QR Code expirado: gera uma nova cobrança para o mesmo pedido. */
-  const handleRegeneratePix = () => {
-    if (!pixPayment) return;
-    void requestPixPayment(pixPayment.orderId, pixPayment.total, true);
-  };
-
-  /** Falha ao gerar o PIX: tenta de novo (reaproveita a mesma cobrança). */
-  const handleRetryPix = () => {
-    if (!pixPayment) return;
-    void requestPixPayment(pixPayment.orderId, pixPayment.total);
   };
 
   const validate = (): FormErrors => {
@@ -1734,12 +1621,10 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       next.telefone = "Informe um telefone válido com DDD.";
     }
 
-    // CPF/CNPJ: obrigatório no PIX Online (o Asaas exige o documento do
-    // pagador para criar o cliente/cobrança); opcional nas demais formas.
+    // CPF/CNPJ é opcional em todas as formas de pagamento (inclusive no Pix
+    // Direto — a conferência é feita pela loja no extrato do banco).
     const documentDigits = form.documento.replace(/\D/g, "");
-    if (payment === "pix_online" && !isValidCpfCnpj(documentDigits)) {
-      next.documento = "Informe o CPF/CNPJ do pagador (obrigatório no PIX Online).";
-    } else if (documentDigits && !isValidCpfCnpj(documentDigits)) {
+    if (documentDigits && !isValidCpfCnpj(documentDigits)) {
       next.documento = "CPF/CNPJ inválido.";
     }
 
@@ -2120,7 +2005,8 @@ export function CheckoutForm({ slug }: { slug?: string }) {
           customer: {
             name: form.nome.trim(),
             phone: form.telefone.trim(),
-            // PIX Online: documento do pagador (somente dígitos).
+            // CPF/CNPJ do cliente (opcional) — gravado em
+            // `orders.customer_document` para o comprovante da loja.
             document: form.documento.replace(/\D/g, "") || undefined,
             cep: isPickup ? undefined : cepDigits ?? undefined,
             street: isPickup ? "" : form.rua.trim(),
@@ -2261,9 +2147,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       } else {
         clearPendingOrderWhatsAppUrl();
       }
-      // PIX Online: o pedido foi criado; a cobrança é gerada logo abaixo e a
-      // tela de pagamento (QR Code) assume o lugar do checkout.
-      const onlinePix = payment === "pix_online";
+      // Pix Direto: o pedido foi criado; o BR Code é montado com a chave da
+      // loja logo abaixo e a tela de pagamento assume o lugar do checkout.
+      const directPix = payment === PIX_DIRECT_PAYMENT_METHOD;
       const confirmedTotal =
         typeof data.order?.total === "number" ? data.order.total : grandTotal;
       setConfirmedSummary({
@@ -2272,7 +2158,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
         estimatedDeliveryTime: confirmedEstimatedDeliveryTime,
         whatsappUrl,
       });
-      setOrderConfirmed(!onlinePix);
+      setOrderConfirmed(!directPix);
       clearCart();
       // Reseta os dados exclusivos desta compra para que um novo checkout
       // (inclusive quando o navegador restaura esta tela pelo histórico)
@@ -2291,21 +2177,16 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       setPayment("");
       setErrors({});
       if (targetId) {
-        if (onlinePix) {
-          // Deixa o modal aberto e dispara a criação da cobrança PIX.
-          setIsSubmitting(false);
-          setPixPayment({
-            orderId: targetId,
-            total: confirmedTotal,
-            status: "loading",
-            payload: null,
-            encodedImage: null,
-            error: null,
-            expiresAt: null,
-            platformFeeLabel: "R$ 0,50",
-          });
-          void requestPixPayment(targetId, confirmedTotal);
-          return;
+        if (directPix) {
+          const brcode = buildStorePixBrCode(targetId, confirmedTotal);
+          if (brcode) {
+            // Mantém a tela de pagamento no lugar do checkout.
+            setIsSubmitting(false);
+            setPixDirect({ orderId: targetId, total: confirmedTotal, brcode });
+            return;
+          }
+          // Chave inválida/removida no meio do fluxo: segue para o pedido e a
+          // loja combina o pagamento diretamente com o cliente.
         }
         router.replace(`/pedido/${targetId}`);
         return;
@@ -2441,26 +2322,17 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     );
   }
 
-  // PIX Online: checkout concluído, aguardando a confirmação do pagamento.
+  // Pix Direto: checkout concluído, aguardando a conferência da loja.
   // Fica ANTES do estado "carrinho vazio" porque o carrinho já foi limpo após
   // a criação do pedido e a tela de pagamento precisa continuar visível.
-  if (pixPayment) {
+  if (pixDirect) {
     return (
       <div className="flex min-h-screen flex-col bg-gray-50 antialiased dark:bg-gray-950">
-        <PixPaymentDialog
+        <PixDirectDialog
           establishmentName={establishment?.name ?? "Estabelecimento"}
-          total={pixPayment.total}
-          platformFeeLabel={pixPayment.platformFeeLabel}
-          status={pixPayment.status}
-          payload={pixPayment.payload}
-          encodedImage={pixPayment.encodedImage}
-          error={pixPayment.error}
-          remainingSeconds={pixRemainingSeconds}
-          copied={pixCopied}
-          onCopy={handleCopyPix}
-          onRegenerate={handleRegeneratePix}
-          onRetry={handleRetryPix}
-          onClose={handleClosePix}
+          total={pixDirect.total}
+          brcode={pixDirect.brcode}
+          onClose={handleClosePixDirect}
         />
       </div>
     );
@@ -3310,12 +3182,8 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                   htmlFor="documento"
                   className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
                 >
-                  CPF/CNPJ do pagador{" "}
-                  <span className="font-normal text-gray-400">
-                    {payment === "pix_online"
-                      ? "(obrigatório no PIX Online)"
-                      : "(opcional)"}
-                  </span>
+                  CPF/CNPJ do cliente{" "}
+                  <span className="font-normal text-gray-400">(opcional)</span>
                 </label>
                 <input
                   id="documento"
@@ -3617,203 +3485,20 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               {paymentOptions.map((option) => {
                 const isActive = payment === option.value;
                 return (
-                  <button
+                  <div
                     key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    onClick={() => {
-                      setPayment(option.value);
-                      if (errors.pagamento) {
-                        setErrors((prev) => ({
-                          ...prev,
-                          pagamento: undefined,
-                        }));
-                      }
-                    }}
-                    className={`flex items-center gap-3 rounded-xl border p-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-gray-900 dark:focus:ring-yellow-400 ${
+                    className={`rounded-xl border transition ${
                       isActive
                         ? "border-gray-900 bg-gray-50 shadow-sm dark:border-yellow-400 dark:bg-gray-900/60"
                         : "border-gray-200 bg-white hover:border-gray-300 dark:border-gray-700 dark:bg-gray-900/40 dark:hover:border-gray-600"
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-                        isActive
-                          ? "border-gray-900 dark:border-yellow-400"
-                          : "border-gray-300 dark:border-gray-600"
-                      }`}
-                    >
-                      {isActive && (
-                        <span className="h-2.5 w-2.5 rounded-full bg-gray-900 dark:bg-yellow-400" />
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-gray-900 dark:text-white">
-                        {option.label}
-                      </span>
-                      <span className="block text-xs text-gray-500 dark:text-gray-400">
-                        {option.hint}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {errors.pagamento && (
-              <p className="mt-2 text-xs font-medium text-red-500">
-                {errors.pagamento}
-              </p>
-            )}
-
-            {payment === "pix_online" && (
-              <p className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
-                Após confirmar o pedido você recebe o QR Code para pagar no app
-                do seu banco. A confirmação é automática — taxa de serviço online
-                de R$ 0,50 retida pela plataforma, sem custo extra para você.
-              </p>
-            )}
-
-            {payment === "dinheiro" && (
-              <div id="field-troco" className="mt-4">
-                <label
-                  htmlFor="troco"
-                  className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
-                >
-                  Precisa de troco para quanto?{" "}
-                  <span className="font-normal text-gray-400">
-                    (opcional)
-                  </span>
-                </label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm font-medium text-gray-400">
-                    R$
-                  </span>
-                  <input
-                    id="troco"
-                    name="troco"
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Ex.: 100,00"
-                    value={troco}
-                    onChange={(event) => setTroco(event.target.value)}
-                    className="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-12 pr-3.5 text-sm text-gray-900 placeholder:text-gray-400 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
-                  />
-                </div>
-              </div>
-            )}
-
-            {payment === MEAL_VOUCHER_PAYMENT_METHOD && (
-              <div id="field-vale" className="mt-4">
-                <label
-                  htmlFor="meal-voucher"
-                  className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
-                >
-                  {isPickup
-                    ? "Qual bandeira do vale você vai usar na retirada?"
-                    : "Qual bandeira do vale você vai usar na entrega?"}
-                </label>
-                <select
-                  id="meal-voucher"
-                  name="meal_voucher"
-                  value={mealVoucher}
-                  onChange={(event) => {
-                    setMealVoucher(event.target.value);
-                    if (errors.pagamento) {
-                      setErrors((prev) => ({
-                        ...prev,
-                        pagamento: undefined,
-                      }));
-                    }
-                  }}
-                  aria-invalid={errors.pagamento ? true : undefined}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
-                >
-                  <option value="">Selecione a bandeira…</option>
-                  {mealVoucherOptions.map((voucher) => (
-                    <option key={voucher} value={voucher}>
-                      {voucher}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                  {isPickup ? (
-                    <>
-                      O pagamento é feito <strong>na retirada</strong>, na
-                      maquininha do balcão — nada é cobrado online pelo sistema.
-                      Tenha o cartão de vale em mãos ao buscar o pedido.
-                    </>
-                  ) : (
-                    <>
-                      O pagamento é feito <strong>na entrega</strong>, na
-                      maquininha do entregador — nada é cobrado online pelo
-                      sistema. Tenha o cartão de vale em mãos no momento da
-                      entrega.
-                    </>
-                  )}
-                </p>
-              </div>
-            )}
-            {payment === "cartao" && cardBrandsConfigured && (
-              <div id="field-cartao" className="mt-4">
-                <span className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300">
-                  {isPickup
-                    ? "Como você vai pagar o cartão na retirada?"
-                    : "Como você vai pagar o cartão na entrega?"}
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="Tipo do cartão"
-                  className="flex gap-2"
-                >
-                  {cardTypeOptions.map((type) => {
-                    const isActive = cardType === type;
-                    return (
-                      <button
-                        key={type}
-                        type="button"
-                        role="radio"
-                        aria-checked={isActive}
-                        onClick={() => {
-                          setCardType(type);
-                          // Troca de tipo troca a lista de bandeiras: limpa a
-                          // escolha anterior para não enviar uma bandeira que a
-                          // loja não aceita naquele tipo.
-                          setCardBrand("");
-                          if (errors.pagamento) {
-                            setErrors((prev) => ({
-                              ...prev,
-                              pagamento: undefined,
-                            }));
-                          }
-                        }}
-                        className={`flex flex-1 items-center justify-center rounded-xl border px-3 py-2.5 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-gray-900 dark:focus:ring-yellow-400 ${
-                          isActive
-                            ? "border-gray-900 bg-gray-50 text-gray-900 shadow-sm dark:border-yellow-400 dark:bg-gray-900/60 dark:text-white"
-                            : "border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300 dark:hover:border-gray-600"
-                        }`}
-                      >
-                        {CARD_TYPE_LABELS[type]}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {cardType && (
-                  <div className="mt-3">
-                    <label
-                      htmlFor="card-brand"
-                      className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
-                    >
-                      Qual bandeira do cartão?
-                    </label>
-                    <select
-                      id="card-brand"
-                      name="card_brand"
-                      value={cardBrand}
-                      onChange={(event) => {
-                        setCardBrand(event.target.value);
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      onClick={() => {
+                        setPayment(option.value);
                         if (errors.pagamento) {
                           setErrors((prev) => ({
                             ...prev,
@@ -3821,35 +3506,268 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                           }));
                         }
                       }}
-                      aria-invalid={errors.pagamento ? true : undefined}
-                      className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
+                      className="flex w-full items-center gap-3 rounded-xl p-3.5 text-left focus:outline-none focus:ring-2 focus:ring-gray-900 dark:focus:ring-yellow-400"
                     >
-                      <option value="">Selecione a bandeira…</option>
-                      {cardBrandOptions.map((brand) => (
-                        <option key={brand} value={brand}>
-                          {brand}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
+                          isActive
+                            ? "border-gray-900 dark:border-yellow-400"
+                            : "border-gray-300 dark:border-gray-600"
+                        }`}
+                      >
+                        {isActive && (
+                          <span className="h-2.5 w-2.5 rounded-full bg-gray-900 dark:bg-yellow-400" />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-gray-900 dark:text-white">
+                          {option.label}
+                        </span>
+                        <span className="block text-xs text-gray-500 dark:text-gray-400">
+                          {option.hint}
+                        </span>
+                      </span>
+                    </button>
+                    {/* Conteúdo extra da opção ativa, sempre **dentro do box**:
+                        o mesmo painel serve cartão (tipo/bandeira), dinheiro
+                        (troco), vale (bandeira) e Pix (avisos). Sem seleção,
+                        nada é renderizado e o box fica compacto. */}
+                    {isActive && option.value === "cartao" && cardBrandsConfigured && (
+                        <div id="field-cartao" className={PAYMENT_DETAILS_CLASS}>
+                          <span className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300">
+                            {isPickup
+                              ? "Como você vai pagar o cartão na retirada?"
+                              : "Como você vai pagar o cartão na entrega?"}
+                          </span>
+                          <div
+                            role="radiogroup"
+                            aria-label="Tipo do cartão"
+                            className="flex gap-2"
+                          >
+                            {cardTypeOptions.map((type) => {
+                              const typeActive = cardType === type;
+                              return (
+                                <button
+                                  key={type}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={typeActive}
+                                  onClick={(event) => {
+                                    // `type="button"` + `stopPropagation`
+                                    // garantem que escolher o tipo não envie o
+                                    // formulário nem alterne o radio principal
+                                    // do cartão.
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setCardType(type);
+                                    // Troca de tipo troca a lista de bandeiras:
+                                    // limpa a escolha anterior para não enviar
+                                    // uma bandeira que a loja não aceita
+                                    // naquele tipo.
+                                    setCardBrand("");
+                                    if (errors.pagamento) {
+                                      setErrors((prev) => ({
+                                        ...prev,
+                                        pagamento: undefined,
+                                      }));
+                                    }
+                                  }}
+                                  className={`flex flex-1 items-center justify-center rounded-xl border px-3 py-2.5 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-gray-900 dark:focus:ring-yellow-400 ${
+                                    typeActive
+                                      ? "border-gray-900 bg-gray-50 text-gray-900 shadow-sm dark:border-yellow-400 dark:bg-gray-900/60 dark:text-white"
+                                      : "border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300 dark:hover:border-gray-600"
+                                  }`}
+                                >
+                                  {CARD_TYPE_LABELS[type]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {cardType && (
+                            <div className="mt-3">
+                              <label
+                                htmlFor="card-brand"
+                                className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
+                              >
+                                Qual bandeira do cartão?
+                              </label>
+                              <select
+                                id="card-brand"
+                                name="card_brand"
+                                value={cardBrand}
+                                onChange={(event) => {
+                                  setCardBrand(event.target.value);
+                                  if (errors.pagamento) {
+                                    setErrors((prev) => ({
+                                      ...prev,
+                                      pagamento: undefined,
+                                    }));
+                                  }
+                                }}
+                                aria-invalid={
+                                  errors.pagamento ? true : undefined
+                                }
+                                className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
+                              >
+                                <option value="">Selecione a bandeira…</option>
+                                {cardBrandOptions.map((brand) => (
+                                  <option key={brand} value={brand}>
+                                    {brand}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
 
-                <p className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                  {isPickup ? (
-                    <>
-                      O pagamento é feito <strong>na retirada</strong>, na
-                      maquininha do balcão — nada é cobrado online pelo sistema.
-                      Leve o cartão com você ao buscar o pedido.
-                    </>
-                  ) : (
-                    <>
-                      O pagamento é feito <strong>na entrega</strong>, na
-                      maquininha do entregador — nada é cobrado online pelo
-                      sistema. Tenha o cartão em mãos no momento da entrega.
-                    </>
-                  )}
-                </p>
-              </div>
+                          <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                            {isPickup ? (
+                              <>
+                                O pagamento é feito{" "}
+                                <strong>na retirada</strong>, na maquininha do
+                                balcão — nada é cobrado online pelo sistema.
+                                Leve o cartão com você ao buscar o pedido.
+                              </>
+                            ) : (
+                              <>
+                                O pagamento é feito{" "}
+                                <strong>na entrega</strong>, na maquininha do
+                                entregador — nada é cobrado online pelo sistema.
+                                Tenha o cartão em mãos no momento da entrega.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                    )}
+                    {isActive && option.value === "dinheiro" && (
+                      <div id="field-troco" className={PAYMENT_DETAILS_CLASS}>
+                        <label
+                          htmlFor="troco"
+                          className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
+                        >
+                          Precisa de troco para quanto?{" "}
+                          <span className="font-normal text-gray-400">
+                            (opcional)
+                          </span>
+                        </label>
+                        <div className="relative">
+                          <span className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm font-medium text-gray-400">
+                            R$
+                          </span>
+                          <input
+                            id="troco"
+                            name="troco"
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Ex.: 100,00"
+                            value={troco}
+                            onChange={(event) => setTroco(event.target.value)}
+                            onKeyDown={(event) => {
+                              // Enter no troco só confirma o valor: não envia o
+                              // pedido e não mexe na opção selecionada.
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                              }
+                            }}
+                            className="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-12 pr-3.5 text-sm text-gray-900 placeholder:text-gray-400 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {isActive && option.value === "pix" && (
+                      <div className={PAYMENT_DETAILS_CLASS}>
+                        <p className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs leading-relaxed text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300">
+                          {isPickup ? (
+                            <>
+                              O Pix é feito <strong>no balcão</strong>, no
+                              momento da retirada — nada é cobrado agora. Tenha
+                              o app do seu banco em mãos para transferir na hora.
+                            </>
+                          ) : (
+                            <>
+                              O Pix é feito <strong>na entrega</strong>, direto
+                              para a loja — nada é cobrado agora. Tenha o app do
+                              seu banco em mãos para transferir para o
+                              entregador na hora.
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    )}
+                    {isActive && option.value === PIX_DIRECT_PAYMENT_METHOD && (
+                      <div className={PAYMENT_DETAILS_CLASS}>
+                        <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                          Você paga <strong>agora</strong>: ao confirmar o pedido
+                          abre o <strong>QR Code Pix</strong> (com Pix Copia e
+                          Cola) para pagar no app do seu banco. O valor vai
+                          direto para a chave Pix da loja — a confirmação do
+                          pagamento é feita por ela.
+                        </p>
+                      </div>
+                    )}
+                    {isActive &&
+                      option.value === MEAL_VOUCHER_PAYMENT_METHOD && (
+                        <div id="field-vale" className={PAYMENT_DETAILS_CLASS}>
+                          <label
+                            htmlFor="meal-voucher"
+                            className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
+                          >
+                            {isPickup
+                              ? "Qual bandeira do vale você vai usar na retirada?"
+                              : "Qual bandeira do vale você vai usar na entrega?"}
+                          </label>
+                          <select
+                            id="meal-voucher"
+                            name="meal_voucher"
+                            value={mealVoucher}
+                            onChange={(event) => {
+                              setMealVoucher(event.target.value);
+                              if (errors.pagamento) {
+                                setErrors((prev) => ({
+                                  ...prev,
+                                  pagamento: undefined,
+                                }));
+                              }
+                            }}
+                            aria-invalid={errors.pagamento ? true : undefined}
+                            className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-900/10 dark:border-gray-700 dark:bg-gray-900/60 dark:text-white dark:focus:border-yellow-400 dark:focus:ring-yellow-400/20"
+                          >
+                            <option value="">Selecione a bandeira…</option>
+                            {mealVoucherOptions.map((voucher) => (
+                              <option key={voucher} value={voucher}>
+                                {voucher}
+                              </option>
+                            ))}
+                          </select>
+                          <p className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                            {isPickup ? (
+                              <>
+                                O pagamento é feito{" "}
+                                <strong>na retirada</strong>, na maquininha do
+                                balcão — nada é cobrado online pelo sistema.
+                                Tenha o cartão de vale em mãos ao buscar o
+                                pedido.
+                              </>
+                            ) : (
+                              <>
+                                O pagamento é feito{" "}
+                                <strong>na entrega</strong>, na maquininha do
+                                entregador — nada é cobrado online pelo sistema.
+                                Tenha o cartão de vale em mãos no momento da
+                                entrega.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                      )}
+                  </div>
+                );
+              })}
+            </div>
+            {errors.pagamento && (
+              <p className="mt-2 text-xs font-medium text-red-500">
+                {errors.pagamento}
+              </p>
             )}
           </section>
         </form>

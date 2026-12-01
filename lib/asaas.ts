@@ -30,12 +30,12 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /**
  * Causas prováveis de 401/403 — o Asaas normalmente responde esses status sem
  * `errors[]` detalhado (bloqueio de WAF/IP, chave de outro ambiente ou conta
- * sem permissão para subcontas).
+ * sem permissão para a operação).
  */
 const AUTH_ERROR_HINT =
   "Verifique se a API key é válida e pertence ao MESMO ambiente da " +
-  "ASAAS_API_URL (sandbox ou produção), se ela tem permissão para subcontas " +
-  "e se o IP do servidor está liberado no painel do Asaas.";
+  "ASAAS_API_URL (sandbox ou produção) e se o IP do servidor está liberado no " +
+  "painel do Asaas.";
 
 /** Ambiente do Asaas em uso (a API key é diferente em cada um). */
 export type AsaasEnvironment = "sandbox" | "production";
@@ -106,12 +106,12 @@ export interface AsaasErrorDetail {
 /** Diagnóstico da chamada que falhou (nunca inclui a API key). */
 export interface AsaasRequestContext {
   method: "GET" | "POST" | "DELETE";
-  /** Endpoint chamado, com query string (ex.: `/accounts`). */
+  /** Endpoint chamado, com query string (ex.: `/payments`). */
   endpoint: string;
   /** Base da API usada (sandbox ou produção). */
   base_url: string;
   environment: AsaasEnvironment;
-  /** `true` quando a chamada usou a credencial de uma subconta. */
+  /** `true` quando a chamada usou uma `apiKey` explícita. */
   subaccount: boolean;
   /** HTTP devolvido pelo Asaas (quando houve resposta). */
   gateway_status?: number;
@@ -242,8 +242,8 @@ interface AsaasListResponse<T> {
 /**
  * Credencial opcional por chamada.
  *
- * Sem `apiKey` a requisição usa a chave da plataforma (`ASAAS_API_KEY`); com
- * `apiKey` usa a credencial da subconta do lojista (cobranças com Split).
+ * Sem `apiKey` a requisição usa a chave da plataforma (`ASAAS_API_KEY`), que é
+ * o caso de todas as cobranças de assinatura.
  */
 export interface AsaasRequestOptions {
   apiKey?: string;
@@ -266,9 +266,8 @@ export interface AsaasPixQrCode {
 /**
  * Configuração lida em tempo de execução (erro claro quando ausente).
  *
- * `apiKeyOverride` permite chamar o Asaas com a credencial de uma SUBCONTA
- * (Split): cada lojista tem a própria API key, devolvida na criação da
- * subconta e guardada em `establishments.asaas_api_key`.
+ * `apiKeyOverride` permite usar uma credencial alternativa por chamada; o fluxo
+ * de assinaturas sempre usa `ASAAS_API_KEY`.
  */
 function getConfig(apiKeyOverride?: string): { apiKey: string; baseUrl: string } {
   const apiKey = apiKeyOverride?.trim() || process.env.ASAAS_API_KEY?.trim();
@@ -344,7 +343,7 @@ async function asaasRequest<T>(
   init: {
     method: "GET" | "POST" | "DELETE";
     body?: unknown;
-    /** Credencial da subconta (Split). Ausente = conta principal. */
+    /** Credencial alternativa. Ausente = `ASAAS_API_KEY` da plataforma. */
     apiKey?: string;
   } = { method: "GET" }
 ): Promise<T> {
@@ -572,116 +571,6 @@ export async function findOrCreateAsaasCustomer(
 }
 
 // ---------------------------------------------------------------------------
-// Subcontas (Split de pagamentos)
-// ---------------------------------------------------------------------------
-
-/** Campos aceitos pelo Asaas na criação de uma subconta. */
-export interface CreateAsaasSubaccountInput {
-  /** Razão social (PJ) ou nome completo (PF). */
-  name: string;
-  email: string;
-  /** CPF (11) ou CNPJ (14) — dígitos ou com máscara. */
-  cpfCnpj: string;
-  /** Celular com DDD (obrigatório no Asaas como `mobilePhone`). */
-  mobilePhone: string;
-  /** Telefone fixo (opcional). */
-  phone?: string;
-  /** Faturamento/renda mensal em reais. */
-  incomeValue: number;
-  /** Logradouro. */
-  address: string;
-  addressNumber: string;
-  /** Complemento (opcional). */
-  complement?: string;
-  /** Bairro. */
-  province: string;
-  /** CEP (com ou sem máscara). */
-  postalCode: string;
-  /** Obrigatório para pessoa jurídica (CNPJ). */
-  companyType?: "MEI" | "LIMITED" | "INDIVIDUAL" | "ASSOCIATION";
-  /** Obrigatório para pessoa física (CPF), formato `YYYY-MM-DD`. */
-  birthDate?: string;
-}
-
-/**
- * Subconta retornada pelo Asaas.
- *
- * Docs: <https://docs.asaas.com/reference/criar-subconta> (POST /accounts) e
- * <https://docs.asaas.com/reference/recuperar-uma-unica-subconta> (GET).
- */
-export interface AsaasSubaccount {
-  id: string;
-  /** Carteira da subconta — destino dos splits. */
-  walletId?: string | null;
-  name?: string | null;
-  email?: string | null;
-  cpfCnpj?: string | null;
-  /** Presente apenas na criação; não é recuperável depois. */
-  apiKey?: string | null;
-  /** O Asaas devolve a chave dentro de `accessToken.apiKey`. */
-  accessToken?: { apiKey?: string | null } | null;
-}
-
-/**
- * Cria uma subconta vinculada à conta-mãe (chamada com a API key da
- * plataforma). O Asaas exige a conta-mãe como pessoa jurídica (CNPJ).
- *
- * Docs: POST /accounts — <https://docs.asaas.com/reference/criar-subconta>
- */
-export async function createAsaasSubaccount(
-  input: CreateAsaasSubaccountInput
-): Promise<AsaasSubaccount> {
-  const mobilePhone = onlyDigits(input.mobilePhone);
-  const phone = input.phone ? onlyDigits(input.phone) : "";
-  const body: Record<string, unknown> = {
-    name: input.name.trim(),
-    email: input.email.trim(),
-    cpfCnpj: onlyDigits(input.cpfCnpj),
-    mobilePhone,
-    incomeValue: input.incomeValue,
-    address: input.address.trim(),
-    addressNumber: input.addressNumber.trim(),
-    province: input.province.trim(),
-    postalCode: onlyDigits(input.postalCode),
-  };
-
-  if (phone) body.phone = phone;
-  if (input.complement?.trim()) body.complement = input.complement.trim();
-  if (input.companyType) body.companyType = input.companyType;
-  if (input.birthDate) body.birthDate = input.birthDate;
-
-  return asaasRequest<AsaasSubaccount>("/accounts", {
-    method: "POST",
-    body,
-  });
-}
-
-/** Recupera uma subconta pelo ID. Docs: GET /accounts/{id}. */
-export async function getAsaasSubaccount(
-  accountId: string
-): Promise<AsaasSubaccount> {
-  return asaasRequest<AsaasSubaccount>(
-    `/accounts/${encodeURIComponent(accountId)}`
-  );
-}
-
-/**
- * Busca uma subconta pelo CPF/CNPJ. Usada para reaproveitar a subconta quando
- * uma tentativa de criação falha por duplicidade (mesmo documento).
- */
-export async function findAsaasSubaccountByCpfCnpj(
-  cpfCnpj: string
-): Promise<AsaasSubaccount | null> {
-  const digits = onlyDigits(cpfCnpj);
-  if (!digits) return null;
-  const query = new URLSearchParams({ cpfCnpj: digits, limit: "1" });
-  const list = await asaasRequest<AsaasListResponse<AsaasSubaccount>>(
-    `/accounts?${query.toString()}`
-  );
-  return list.data?.[0] ?? null;
-}
-
-// ---------------------------------------------------------------------------
 // Assinaturas
 // ---------------------------------------------------------------------------
 
@@ -844,18 +733,7 @@ export async function listSubscriptionPayments(
   return list.data ?? [];
 }
 
-/** Recupera uma cobrança pelo ID (usado como fallback no polling). */
-export async function getAsaasPayment(
-  paymentId: string,
-  options: AsaasRequestOptions = {}
-): Promise<AsaasPayment> {
-  return asaasRequest<AsaasPayment>(
-    `/payments/${encodeURIComponent(paymentId)}`,
-    { method: "GET", apiKey: options.apiKey }
-  );
-}
-
-/** QR Code dinâmico (imagem Base64 + Pix Copia e Cola) de uma cobrança. */
+/** QR Code PIX (imagem Base64 + Copia e Cola) da cobrança de assinatura. */
 export async function getPixQrCode(
   paymentId: string,
   options: AsaasRequestOptions = {}
@@ -865,179 +743,3 @@ export async function getPixQrCode(
     { method: "GET", apiKey: options.apiKey }
   );
 }
-
-/**
- * Remove uma cobrança no Asaas (`DELETE /payments/{id}`).
- *
- * Usado quando o QR Code expira e o checkout gera uma nova cobrança para o
- * mesmo pedido — evita dois QR Codes pagáveis para o mesmo valor.
- */
-export async function deleteAsaasPayment(
-  paymentId: string,
-  options: AsaasRequestOptions = {}
-): Promise<{ deleted: boolean; id: string }> {
-  const result = await asaasRequest<{ deleted?: boolean; id?: string }>(
-    `/payments/${encodeURIComponent(paymentId)}`,
-    { method: "DELETE", apiKey: options.apiKey }
-  );
-  return { deleted: result.deleted ?? true, id: result.id ?? paymentId };
-}
-
-// ---------------------------------------------------------------------------
-// Cobranças PIX com Split (checkout da vitrine)
-// ---------------------------------------------------------------------------
-
-/**
- * Destinatário de um Split de pagamento.
- *
- * O saldo que não for destinado a nenhum recebedor permanece na conta que
- * emitiu a cobrança. Regras do Asaas:
- *  - NUNCA use o `walletId` da própria conta emissora como destino;
- *  - `fixedValue`/`percentualValue` são validados sobre o `netValue`
- *    (valor da cobrança menos as taxas do gateway) e a soma não pode
- *    ultrapassá-lo.
- *
- * Por isso a cobrança do pedido é criada com a credencial da SUBCONTA do
- * lojista (o restante fica lá) e o Split envia apenas a taxa fixa da
- * plataforma para a carteira da Ipepper.
- *
- * Docs: <https://docs.asaas.com/docs/split-em-cobrancas-avulsas>
- */
-export interface AsaasPaymentSplit {
-  walletId: string;
-  /** Valor fixo, em reais, repassado ao recebedor. */
-  fixedValue?: number;
-  /** Percentual (0–100) calculado sobre o `netValue`. */
-  percentualValue?: number;
-}
-
-/** Campos aceitos na criação de uma cobrança avulsa (POST /v3/payments). */
-export interface CreateAsaasPaymentInput {
-  /** Cliente do Asaas dono da cobrança (criado na mesma conta emissora). */
-  customerId: string;
-  /** Valor total, em reais. */
-  value: number;
-  /** Vencimento (`YYYY-MM-DD`) no fuso de Brasília. */
-  dueDate: string;
-  description?: string;
-  /** Referência livre — usada pelo webhook para achar o pedido. */
-  externalReference?: string;
-  split?: AsaasPaymentSplit[];
-}
-
-/**
- * Cria uma cobrança PIX no Asaas (POST /v3/payments).
- *
- * `options.apiKey` deve ser a credencial da SUBCONTA do lojista no fluxo de
- * Split (assim o saldo restante fica com ele). Sem `apiKey` a cobrança é
- * criada na conta principal.
- *
- * O QR Code/Copia e Cola NÃO vem nesta resposta: consulte
- * `GET /payments/{id}/pixQrCode` (`getPixQrCode`).
- */
-export async function createAsaasPixPayment(
-  input: CreateAsaasPaymentInput,
-  options: AsaasRequestOptions = {}
-): Promise<AsaasPayment> {
-  const split = (input.split ?? [])
-    .filter(
-      (item) =>
-        typeof item.walletId === "string" &&
-        item.walletId.trim() !== "" &&
-        ((typeof item.fixedValue === "number" && item.fixedValue > 0) ||
-          (typeof item.percentualValue === "number" && item.percentualValue > 0))
-    )
-    .map((item) => ({
-      walletId: item.walletId.trim(),
-      ...(typeof item.fixedValue === "number" && item.fixedValue > 0
-        ? { fixedValue: Number(item.fixedValue.toFixed(2)) }
-        : {}),
-      ...(typeof item.percentualValue === "number" && item.percentualValue > 0
-        ? { percentualValue: Number(item.percentualValue.toFixed(2)) }
-        : {}),
-    }));
-
-  const body: Record<string, unknown> = {
-    customer: input.customerId,
-    billingType: "PIX",
-    value: Number(input.value.toFixed(2)),
-    dueDate: input.dueDate,
-    ...(input.description ? { description: input.description } : {}),
-    ...(input.externalReference
-      ? { externalReference: input.externalReference }
-      : {}),
-    ...(split.length > 0 ? { split } : {}),
-  };
-
-  return asaasRequest<AsaasPayment>("/payments", {
-    method: "POST",
-    apiKey: options.apiKey,
-    body,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Webhooks da subconta (eventos das cobranças emitidas por ela)
-// ---------------------------------------------------------------------------
-
-/** Webhook configurado no Asaas (campos usados para evitar duplicidade). */
-export interface AsaasWebhook {
-  id: string;
-  url?: string | null;
-  enabled?: boolean | null;
-  authToken?: string | null;
-}
-
-export interface EnsureAsaasWebhookInput {
-  /** URL pública do endpoint (HTTPS). */
-  url: string;
-  /** E-mail que recebe alertas de falha de entrega. */
-  email: string;
-  /** Token enviado no header `asaas-access-token`. */
-  authToken?: string;
-}
-
-/**
- * Garante que a SUBCONTA envie os eventos para o endpoint da plataforma.
- *
- * Cada subconta tem a própria configuração de webhook — sem isso as cobranças
- * emitidas dentro dela não chegam ao `/api/asaas/webhook`. A operação é
- * idempotente (não duplica quando já existe um webhook com a mesma URL) e
- * best-effort: o chamador deve ignorar falhas para não bloquear a conexão do
- * recebimento online.
- */
-export async function ensureAsaasWebhook(
-  input: EnsureAsaasWebhookInput,
-  options: AsaasRequestOptions = {}
-): Promise<{ created: boolean }> {
-  const target = input.url.trim().replace(/\/+$/, "");
-  if (!target) return { created: false };
-
-  const list = await asaasRequest<AsaasListResponse<AsaasWebhook>>(
-    "/webhooks?limit=100",
-    { method: "GET", apiKey: options.apiKey }
-  );
-
-  const exists = (list.data ?? []).some(
-    (item) => (item.url ?? "").trim().replace(/\/+$/, "") === target
-  );
-  if (exists) return { created: false };
-
-  await asaasRequest<AsaasWebhook>("/webhooks", {
-    method: "POST",
-    apiKey: options.apiKey,
-    body: {
-      name: "Ipepper Pedidos",
-      url: target,
-      email: input.email.trim(),
-      enabled: true,
-      interrupted: false,
-      apiVersion: "v3",
-      ...(input.authToken ? { authToken: input.authToken } : {}),
-    },
-  });
-
-  return { created: true };
-}
-
-

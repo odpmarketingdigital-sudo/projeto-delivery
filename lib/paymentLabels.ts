@@ -16,12 +16,19 @@ import {
   MEAL_VOUCHER_PAYMENT_METHOD,
   mealVoucherPaymentLabel,
 } from "@/lib/mealVouchers";
+import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
 
 /** Rótulos base (cartão e vale-refeição dependem do que o cliente escolheu). */
 export const PAYMENT_METHOD_LABELS: Record<string, string> = {
-  pix: "Pix",
+  // `pix` = Pix pago NA ENTREGA (o checkout não abre QR Code; o cliente
+  // transfere para a loja ao receber). O rótulo precisa dizer isso para não ser
+  // confundido com o Pix Direto, que é pago antes da entrega.
+  pix: "Pix na entrega",
   [CARD_PAYMENT_METHOD]: "Cartão na entrega",
   dinheiro: "Dinheiro",
+  // Pix Direto: BR Code montado com a chave da própria loja, conferido por ela.
+  [PIX_DIRECT_PAYMENT_METHOD]: "Pix Direto",
+  // Forma legada (gateway/subconta) — mantida só para exibir pedidos antigos.
   pix_online: "PIX Online",
   [MEAL_VOUCHER_PAYMENT_METHOD]: "Vale-Refeição - na entrega",
 };

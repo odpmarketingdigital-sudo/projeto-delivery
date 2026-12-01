@@ -3,8 +3,9 @@
  *
  * Tela **operacional**: aqui o lojista informa apenas os dados da própria
  * operação (nome, descrição, horário, entrega/frete, pedido mínimo,
- * vale-refeição e imagens da vitrine) e, quando houver, os dados de
- * recebimento online (subconta Asaas da loja).
+ * vale-refeição, bandeiras de cartão, imagens da vitrine) e a chave do
+ * **Pix Direto** — o QR Code é montado no checkout com a chave da própria loja,
+ * sem subconta ou gateway.
  *
  * O WhatsApp da loja **não** é editado aqui: o número de atendimento e os
  * disparos do sistema são geridos pela conexão da Evolution API em
@@ -42,7 +43,6 @@ import {
   formatCep,
   normalizeDeliverySettings,
   normalizeStoreAddress,
-  parseCep,
   toFiniteNumber,
   STORE_ADDRESS_MAX_LENGTH,
   STORE_ADDRESS_MIN_LENGTH,
@@ -54,7 +54,6 @@ import {
   MAX_ESTIMATED_DELIVERY_MINUTES,
   MIN_ESTIMATED_DELIVERY_MINUTES,
 } from "@/lib/deliveryEstimate";
-import { formatWhatsAppPhoneForDisplay } from "@/lib/whatsappOrder";
 import {
   formatCurrencyInput,
   formatCurrencyValue,
@@ -86,41 +85,20 @@ import {
   type ResizedImage,
 } from "@/lib/image-resize";
 import {
-  formatCpfCnpjInput,
-  formatPhoneInput,
-  formatPostalCodeInput,
-} from "@/lib/billing";
-import {
-  ASAAS_COMPANY_TYPES,
-  ASAAS_COMPANY_TYPE_LABELS,
-  EMPTY_ASAAS_SUBACCOUNT_FORM,
-  PLATFORM_FEE_LABEL,
-  isAsaasCompanyType,
-  resolveOnlinePaymentStatus,
-  validateAsaasSubaccountForm,
-  type AsaasSubaccountForm,
-  type OnlinePaymentStatusTone,
-} from "@/lib/asaasSubaccount";
+  PIX_KEY_TYPES,
+  PIX_KEY_TYPE_LABELS,
+  PIX_MERCHANT_CITY_MAX_LENGTH,
+  PIX_MERCHANT_NAME_MAX_LENGTH,
+  isPixKeyType,
+  normalizePixKey,
+  type PixKeyType,
+} from "@/lib/pix/brcode";
 
 const STORAGE_BUCKET = "products";
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 const ACCEPT_ATTR = ACCEPTED_IMAGE_TYPES.join(",");
 const ALLOWED_EXT = new Set(["png", "jpg", "jpeg", "webp"]);
-
-/**
- * Cores do badge de situação do recebimento online (classes estáticas para o
- * Tailwind). `active` = recebendo; `paused` = subconta pronta com o PIX
- * desligado no cardápio; `inactive` = nenhuma subconta criada.
- */
-const ONLINE_PAYMENT_STATUS_BADGE_CLASSES: Record<
-  OnlinePaymentStatusTone,
-  string
-> = {
-  active: "bg-green-100 text-green-700",
-  paused: "bg-amber-100 text-amber-800",
-  inactive: "bg-slate-100 text-slate-600",
-};
 
 /**
  * Presets de recorte/otimização aplicados **no navegador** antes do upload:
@@ -201,7 +179,7 @@ const timeInputClass =
 const deliveryInputClass =
   "w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-500 hover:border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-40";
 
-/** Input dos dados de contato do recebimento online (Asaas). */
+/** Input dos campos do Pix Direto (chave, recebedor e cidade). */
 const contactInputClass =
   "w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-500 hover:border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-40";
 
@@ -283,42 +261,24 @@ function isLikelyCompleteStoreAddress(value: string): boolean {
 }
 
 /**
- * Monta o formulário de recebimento online a partir da linha do estabelecimento.
- *
- * Prefere o snapshot salvo em `asaas_subaccount` e, na primeira conexão, usa
- * tudo o que o cadastro da loja já sabe: responsável/razão social, documento,
- * e-mail, telefone (contato ou WhatsApp oficial) e CEP. Logradouro e bairro são
- * completados depois pelo CEP (`/api/geocode`), porque `establishments` só
- * guarda o CEP da loja.
+ * Placeholder do campo de chave conforme o tipo escolhido — evita que o lojista
+ * digite um e-mail no campo de telefone (ou vice-versa) sem perceber.
  */
-function buildSubaccountFormFromRow(row: Establishment): AsaasSubaccountForm {
-  const profile = row.asaas_subaccount ?? null;
-  const rawDocument = profile?.cpfCnpj ?? row.document_number ?? "";
-  const rawCep =
-    profile?.postalCode ?? (row.store_cep != null ? String(row.store_cep) : "");
-  // Telefone: snapshot → telefone de contato → WhatsApp oficial (normalmente é
-  // o número mais atualizado da loja). O WhatsApp pode estar salvo com o DDI
-  // 55; `formatWhatsAppPhoneForDisplay` devolve o formato nacional.
-  const storePhone =
-    row.phone?.trim() || formatWhatsAppPhoneForDisplay(row.whatsapp) || "";
-  const rawPhone = profile?.phone ?? storePhone;
-  return {
-    name: profile?.name ?? (row.owner_name?.trim() || row.name || ""),
-    cpfCnpj: rawDocument ? formatCpfCnpjInput(rawDocument) : "",
-    email: profile?.email ?? row.email ?? "",
-    phone: formatPhoneInput(rawPhone),
-    incomeValue:
-      profile?.incomeValue != null ? String(profile.incomeValue) : "",
-    postalCode: formatPostalCodeInput(rawCep),
-    address: profile?.address ?? "",
-    addressNumber: profile?.addressNumber ?? "",
-    complement: profile?.complement ?? "",
-    province: profile?.province ?? "",
-    companyType: profile?.companyType ?? "",
-    birthDate: profile?.birthDate ?? "",
-    pixKey: row.pix_key ?? "",
-    acceptPixOnline: row.accept_pix_online === true,
-  };
+function pixKeyPlaceholderFor(keyType: PixKeyType | ""): string {
+  switch (keyType) {
+    case "cpf":
+      return "000.000.000-00";
+    case "cnpj":
+      return "00.000.000/0000-00";
+    case "email":
+      return "financeiro@sualoja.com.br";
+    case "phone":
+      return "(11) 99999-9999";
+    case "random":
+      return "Chave aleatória (UUID) do seu banco";
+    default:
+      return "Escolha o tipo ao lado";
+  }
 }
 
 async function uploadToStorage(
@@ -432,23 +392,17 @@ export default function ConfiguracoesIdentidade() {
   const [cardBrandSuccess, setCardBrandSuccess] = useState<string | null>(null);
   const [cardBrandWarning, setCardBrandWarning] = useState<string | null>(null);
 
-  // Pagamento online (Asaas Split) — dados de recebimento da subconta.
-  const [subaccountForm, setSubaccountForm] = useState<AsaasSubaccountForm>(
-    EMPTY_ASAAS_SUBACCOUNT_FORM
-  );
-  const [isSavingSubaccount, setIsSavingSubaccount] = useState(false);
-  const [subaccountError, setSubaccountError] = useState<string | null>(null);
-  const [subaccountSuccess, setSubaccountSuccess] = useState<string | null>(null);
-  // Endereço da subconta: `establishments` guarda apenas o CEP da loja, então
-  // logradouro/bairro são completados pela consulta de CEP (`/api/geocode`).
-  const [subaccountCepStatus, setSubaccountCepStatus] = useState<
-    "idle" | "loading" | "found" | "error"
-  >("idle");
-  const [subaccountCepMessage, setSubaccountCepMessage] = useState<
-    string | null
-  >(null);
-  // Último CEP consultado — evita repetir a chamada externa a cada render.
-  const lastSubaccountCepRef = useRef<string | null>(null);
+  // Pix Direto (migração 20261130000001) — chave da própria loja usada para
+  // montar o BR Code no checkout (sem subconta/gateway).
+  const [pixEnabled, setPixEnabled] = useState(false);
+  const [pixKeyType, setPixKeyType] = useState<PixKeyType | "">("");
+  const [pixKey, setPixKey] = useState("");
+  const [pixMerchantName, setPixMerchantName] = useState("");
+  const [pixMerchantCity, setPixMerchantCity] = useState("");
+  const [isSavingPixDirect, setIsSavingPixDirect] = useState(false);
+  const [pixDirectError, setPixDirectError] = useState<string | null>(null);
+  const [pixDirectSuccess, setPixDirectSuccess] = useState<string | null>(null);
+  const [pixDirectWarning, setPixDirectWarning] = useState<string | null>(null);
 
   // Link público da loja: exibido apenas para leitura/cópia (o slug é definido
   // no cadastro do estabelecimento e não é editável por esta tela).
@@ -532,13 +486,16 @@ export default function ConfiguracoesIdentidade() {
         // estabelecimento mesmo que seja o mesmo texto da loja anterior.
         lastStoreAddressRef.current = null;
         setLoadError(null);
-        // Pagamento online: snapshot da subconta (ou preenchimento inicial com
-        // os dados já conhecidos da loja).
-        setSubaccountForm(buildSubaccountFormFromRow(row));
-        // Troca de loja: reinicia a consulta de CEP (endereço recomeça vazio).
-        setSubaccountCepStatus("idle");
-        setSubaccountCepMessage(null);
-        lastSubaccountCepRef.current = null;
+        // Pix Direto (migração 20261130000001): base legada sem as colunas cai
+        // em desligado/sem chave — a seção continua abrindo normalmente.
+        setPixEnabled(row.pix_enabled === true);
+        setPixKeyType(isPixKeyType(row.pix_key_type) ? row.pix_key_type : "");
+        setPixKey(row.pix_key ?? "");
+        setPixMerchantName(row.pix_merchant_name ?? "");
+        setPixMerchantCity(row.pix_merchant_city ?? "");
+        setPixDirectError(null);
+        setPixDirectSuccess(null);
+        setPixDirectWarning(null);
       });
   }, [selectedId, supabase]);
 
@@ -579,123 +536,30 @@ export default function ConfiguracoesIdentidade() {
   // Origem só existe no cliente; até a hidratação o link aparece relativo.
   const storeLink = siteOrigin ? `${siteOrigin}${storePath}` : storePath;
 
-  // Pagamento online: documento (só dígitos) define PF/CNPJ para exibir os
-  // campos exigidos pelo Asaas (data de nascimento x tipo de empresa).
-  const subaccountDocumentDigits = subaccountForm.cpfCnpj.replace(/\D/g, "");
-  const subaccountIsCompany = subaccountDocumentDigits.length === 14;
-  const subaccountConnected = Boolean(establishmentData?.asaas_account_id);
-  // CEP da subconta (somente dígitos) — usado pelo preenchimento do endereço.
-  const subaccountCepDigits = parseCep(subaccountForm.postalCode) ?? "";
-  // Situação exibida no título da seção (feedback imediato, sem rolar a tela).
-  // Usa o toggle local para refletir a intenção do lojista antes de salvar.
-  const onlinePaymentStatus = resolveOnlinePaymentStatus({
-    hasSubaccount: subaccountConnected,
-    acceptPixOnline: subaccountForm.acceptPixOnline,
-  });
-
-  /** Atualiza um campo do recebimento online e limpa os avisos da seção. */
-  const updateSubaccountField = (patch: Partial<AsaasSubaccountForm>) => {
-    setSubaccountForm((prev) => ({ ...prev, ...patch }));
-    setSubaccountError(null);
-    setSubaccountSuccess(null);
+  /** Atualiza um campo do Pix Direto e limpa os avisos da seção. */
+  const updatePixField = (patch: {
+    pixEnabled?: boolean;
+    pixKeyType?: PixKeyType | "";
+    pixKey?: string;
+    pixMerchantName?: string;
+    pixMerchantCity?: string;
+  }) => {
+    if (patch.pixEnabled !== undefined) setPixEnabled(patch.pixEnabled);
+    if (patch.pixKeyType !== undefined) setPixKeyType(patch.pixKeyType);
+    if (patch.pixKey !== undefined) setPixKey(patch.pixKey);
+    if (patch.pixMerchantName !== undefined) {
+      setPixMerchantName(patch.pixMerchantName);
+    }
+    if (patch.pixMerchantCity !== undefined) {
+      setPixMerchantCity(patch.pixMerchantCity);
+    }
+    setPixDirectError(null);
+    setPixDirectSuccess(null);
+    setPixDirectWarning(null);
   };
 
-  /**
-   * Completa logradouro/bairro do recebimento online a partir do CEP salvo no
-   * cadastro da loja (`/api/geocode` → BrasilAPI/ViaCEP). Nunca sobrescreve o
-   * que o lojista já digitou e falha em silêncio: sem internet ou com CEP
-   * desconhecido o formulário continua utilizável.
-   */
-  const fillSubaccountAddressFromCep = useCallback(
-    async (rawCep: string, options?: { force?: boolean }) => {
-      const force = options?.force === true;
-      const cep = parseCep(rawCep);
-      if (!cep) {
-        if (force) {
-          setSubaccountCepStatus("error");
-          setSubaccountCepMessage(
-            "Informe um CEP válido (8 dígitos) para buscar o endereço."
-          );
-        }
-        return;
-      }
-      // Consulta automática: uma vez por CEP (o botão "força" nova tentativa).
-      if (!force && lastSubaccountCepRef.current === cep) return;
-      lastSubaccountCepRef.current = cep;
-
-      setSubaccountCepStatus("loading");
-      setSubaccountCepMessage(null);
-      try {
-        const res = await fetch(`/api/geocode?cep=${encodeURIComponent(cep)}`);
-        const json = (await res.json().catch(() => ({}))) as {
-          error?: string;
-          address?: {
-            street?: string | null;
-            neighborhood?: string | null;
-            city?: string | null;
-            state?: string | null;
-          } | null;
-        };
-        if (!res.ok || !json.address) {
-          throw new Error(json.error ?? "CEP não encontrado.");
-        }
-
-        const street = json.address.street?.trim() ?? "";
-        const neighborhood = json.address.neighborhood?.trim() ?? "";
-        const city = json.address.city?.trim() ?? "";
-        const state = json.address.state?.trim() ?? "";
-
-        if (!street && !neighborhood) {
-          setSubaccountCepStatus("error");
-          setSubaccountCepMessage(
-            "CEP localizado, mas sem rua/bairro. Preencha o endereço manualmente."
-          );
-          return;
-        }
-
-        setSubaccountForm((prev) => ({
-          ...prev,
-          // Só completa os campos vazios (preserva edições do lojista).
-          address: prev.address.trim() ? prev.address : street,
-          province: prev.province.trim() ? prev.province : neighborhood,
-        }));
-        setSubaccountCepStatus("found");
-        const location = [street, neighborhood, city, state]
-          .filter((part) => part !== "")
-          .join(", ");
-        setSubaccountCepMessage(
-          `Endereço do CEP ${formatCep(cep)}${location ? `: ${location}` : ""}. Confira o número.`
-        );
-      } catch (err) {
-        setSubaccountCepStatus("error");
-        setSubaccountCepMessage(
-          err instanceof Error
-            ? err.message
-            : "Não foi possível buscar o endereço deste CEP."
-        );
-      }
-    },
-    []
-  );
-
-  // Preenchimento automático ao abrir a seção: se o CEP já veio do cadastro da
-  // loja e a rua/bairro ainda estão vazios, completa sem o lojista digitar.
-  // A consulta roda em um microtask (fora do corpo do efeito) para não disparar
-  // renders em cascata — regra `react-hooks/set-state-in-effect`.
-  useEffect(() => {
-    if (!selectedId) return;
-    if (subaccountCepDigits.length !== 8) return;
-    if (subaccountForm.address.trim() && subaccountForm.province.trim()) return;
-    void Promise.resolve().then(() =>
-      fillSubaccountAddressFromCep(subaccountCepDigits)
-    );
-  }, [
-    selectedId,
-    subaccountCepDigits,
-    subaccountForm.address,
-    subaccountForm.province,
-    fillSubaccountAddressFromCep,
-  ]);
+  // Placeholder do campo de chave conforme o tipo escolhido.
+  const pixKeyPlaceholder = pixKeyPlaceholderFor(pixKeyType);
 
   /**
    * Copia o link público da loja para a área de transferência. O endereço é
@@ -1667,67 +1531,78 @@ export default function ConfiguracoesIdentidade() {
   };
 
   /**
-   * Conecta/atualiza o recebimento online (Asaas Split). Na primeira conexão a
-   * rota cria a subconta e guarda o `asaas_account_id`; depois atualiza a chave
-   * PIX de resgate e a preferência de "Aceitar PIX Online".
+   * Salva o Pix Direto da loja. O checkout monta o BR Code com estes dados, então
+   * a rota (`PUT /api/establishment`) valida o par tipo+chave com
+   * `normalizePixKey` antes de gravar e recusa ativar o Pix sem uma chave
+   * utilizável. A validação local replica a regra para dar retorno imediato.
    */
-  const handleSaveSubaccount = async () => {
+  const handleSavePixDirect = async () => {
     if (!selectedId) return;
 
-    setSubaccountError(null);
-    setSubaccountSuccess(null);
+    setPixDirectError(null);
+    setPixDirectSuccess(null);
+    setPixDirectWarning(null);
 
-    const validation = validateAsaasSubaccountForm(subaccountForm);
-    if (!validation.ok) {
-      setSubaccountError(validation.error);
+    const normalizedKey =
+      pixKeyType !== "" ? normalizePixKey(pixKeyType, pixKey) : null;
+    if (pixEnabled && !normalizedKey) {
+      setPixDirectError(
+        "Para ativar o Pix Direto selecione o tipo e informe uma chave Pix válida."
+      );
+      return;
+    }
+    if (!pixEnabled && pixKey.trim() !== "" && !normalizedKey) {
+      setPixDirectError("Chave Pix inválida para o tipo escolhido.");
       return;
     }
 
-    setIsSavingSubaccount(true);
+    setIsSavingPixDirect(true);
     try {
-      const res = await fetch("/api/asaas/subaccount", {
-        method: "POST",
+      const res = await fetch("/api/establishment", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           establishment_id: selectedId,
-          ...subaccountForm,
+          pix_enabled: pixEnabled,
+          pix_key_type: pixKeyType === "" ? null : pixKeyType,
+          pix_key: normalizedKey,
+          pix_merchant_name: pixMerchantName.trim() || null,
+          pix_merchant_city: pixMerchantCity.trim() || null,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
-        notice?: string | null;
-        updated?: boolean;
+        warning?: string;
         establishment?: Partial<Establishment>;
-        /** Diagnóstico do Asaas devolvido em falhas (401/403). */
-        code?: string | null;
-        asaas_status?: number;
-        asaas_environment?: string;
-        details?: unknown;
       };
       if (!res.ok) {
-        // Detalhes completos no console do navegador — mostram se o 403 é API
-        // key inválida, ambiente divergente (sandbox × produção) ou permissão.
-        console.error("[configuracoes] o Asaas recusou a operação", json);
-        throw new Error(json.error ?? "Falha ao conectar o pagamento online.");
+        throw new Error(json.error ?? "Falha ao salvar o Pix Direto.");
       }
 
       const saved = json.establishment;
       if (saved) {
         setEstablishmentData((prev) => (prev ? { ...prev, ...saved } : prev));
+        // Reflete o que o servidor gravou (chave normalizada, nome/cidade em
+        // caixa alta e sem acentos — exatamente como sai no BR Code).
+        setPixEnabled(saved.pix_enabled === true);
+        setPixKeyType(isPixKeyType(saved.pix_key_type) ? saved.pix_key_type : "");
+        setPixKey(saved.pix_key ?? "");
+        setPixMerchantName(saved.pix_merchant_name ?? "");
+        setPixMerchantCity(saved.pix_merchant_city ?? "");
       }
 
-      setSubaccountSuccess(
-        json.notice ??
-          (json.updated
-            ? "Dados de recebimento atualizados."
-            : "Subconta conectada com sucesso! O PIX online já pode ser ativado.")
+      setPixDirectSuccess(
+        pixEnabled
+          ? "Pix Direto ativado! A opção já aparece no checkout da sua loja."
+          : "Pix Direto desligado. O checkout não oferece mais esta opção."
       );
+      if (json.warning) setPixDirectWarning(json.warning);
     } catch (err) {
-      setSubaccountError(
+      setPixDirectError(
         err instanceof Error ? err.message : "Erro inesperado ao salvar."
       );
     } finally {
-      setIsSavingSubaccount(false);
+      setIsSavingPixDirect(false);
     }
   };
 
@@ -2818,392 +2693,244 @@ export default function ConfiguracoesIdentidade() {
           </div>
         </section>
 
-        {/* Pagamento Online / Financeiro — Split de Pagamentos (Asaas) */}
+        {/* Pix Direto — recebimento na chave Pix da própria loja */}
         <section
-          aria-labelledby="online-payment-title"
+          aria-labelledby="pix-direct-title"
           className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="mt-1.5 h-2.5 w-2.5 rounded-full bg-yellow-400" />
-            <h2
-              id="online-payment-title"
-              className="font-semibold text-slate-900"
-            >
-              Pagamento Online / Financeiro
+            <span className="mt-1.5 h-2.5 w-2.5 rounded-full bg-emerald-400" />
+            <h2 id="pix-direct-title" className="font-semibold text-slate-900">
+              Pix Direto
             </h2>
-            {/*
-             * Situação sempre visível ao lado do título: o lojista sabe se o
-             * PIX online está ativo sem precisar rolar até o fim da seção.
-             * Reflete também o toggle local (feedback imediato ao ligar/desligar).
-             */}
+            {/* Situação sempre visível ao lado do título, refletindo o toggle
+                local (feedback imediato antes de salvar). */}
             <span
               role="status"
               aria-live="polite"
-              title={onlinePaymentStatus.description}
-              className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${ONLINE_PAYMENT_STATUS_BADGE_CLASSES[onlinePaymentStatus.tone]}`}
+              className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                pixEnabled
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-100 text-slate-600"
+              }`}
             >
-              <span aria-hidden="true">{onlinePaymentStatus.emoji}</span>
-              {onlinePaymentStatus.label}
+              <span aria-hidden="true">{pixEnabled ? "🟢" : "⚪"}</span>
+              {pixEnabled ? "Pix ativo no checkout" : "Pix desligado"}
             </span>
           </div>
           <p className="mt-1.5 text-xs text-slate-600">
-            {onlinePaymentStatus.description}
+            O cliente paga pelo app do banco dele usando o QR Code (copia e
+            cola) gerado com a <strong>sua</strong> chave Pix. O valor cai
+            direto na sua conta — sem gateway, sem subconta e sem taxa da
+            plataforma por pedido.
           </p>
 
-          {/* Aviso transparente de taxas (plataforma + gateway) */}
-          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800">
-            <p className="font-semibold text-amber-900">
-              Como funcionam as taxas do pagamento online
-            </p>
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs leading-relaxed text-emerald-900">
+            <p className="font-semibold">Como a confirmação funciona</p>
             <ul className="mt-1 list-disc space-y-1 pl-4">
               <li>
-                <strong>Taxa da plataforma:</strong> {PLATFORM_FEE_LABEL} por
-                pedido pago online, retida automaticamente do repasse. O restante
-                cai direto na sua conta de recebimento.
+                O pedido entra no Kanban como{" "}
+                <strong>Pix Direto — conferir no banco</strong>, aguardando a
+                sua conferência.
               </li>
               <li>
-                <strong>Taxa do gateway (Asaas):</strong> a taxa de processamento
-                do PIX é definida pelo seu contrato com o Asaas e é descontada
-                por ele no momento do recebimento.
+                Confira o recebimento no extrato do seu banco antes de liberar
+                a produção/entrega: o pedido entra como{" "}
+                <strong>pagamento pendente</strong>.
               </li>
               <li>
-                Nada é cobrado enquanto o recebimento online estiver desligado.
+                Não existe confirmação automática: o sistema não acessa a sua
+                conta bancária nem recebe aviso do seu banco.
               </li>
             </ul>
           </div>
 
-          <p className="mt-3 text-xs text-slate-600">
-            Preencha os dados do titular da conta que vai receber os repasses.
-            Usamos essas informações para criar a sua conta de recebimento no
-            Asaas (subconta) e conectar o PIX online ao cardápio.
-          </p>
-          <p className="mt-1.5 text-xs text-slate-500">
-            Os campos abaixo já vêm preenchidos com os dados da sua loja (nome,
-            documento, e-mail, telefone e CEP) — revise e edite somente o que
-            precisar.
-          </p>
-
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="sm:col-span-2">
-              <label htmlFor="asaas-name" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Razão social / Nome completo
-              </label>
-              <input
-                id="asaas-name"
-                type="text"
-                autoComplete="name"
-                maxLength={120}
-                value={subaccountForm.name}
-                onChange={(e) => updateSubaccountField({ name: e.target.value })}
-                placeholder="Ex.: Burger Gourmet Ltda / Maria da Silva"
-                className={contactInputClass}
-              />
-            </div>
             <div>
-              <label htmlFor="asaas-document" className="mb-1.5 block text-sm font-medium text-slate-700">
-                CPF / CNPJ
+              <label
+                htmlFor="pix-key-type"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Tipo de chave Pix
               </label>
-              <input
-                id="asaas-document"
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={18}
-                value={subaccountForm.cpfCnpj}
+              <select
+                id="pix-key-type"
+                value={pixKeyType}
                 onChange={(e) =>
-                  updateSubaccountField({ cpfCnpj: formatCpfCnpjInput(e.target.value) })
-                }
-                placeholder="000.000.000-00 ou 00.000.000/0000-00"
-                className={contactInputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="asaas-email" className="mb-1.5 block text-sm font-medium text-slate-700">
-                E-mail
-              </label>
-              <input
-                id="asaas-email"
-                type="email"
-                autoComplete="email"
-                maxLength={120}
-                value={subaccountForm.email}
-                onChange={(e) => updateSubaccountField({ email: e.target.value })}
-                placeholder="financeiro@sualoja.com.br"
-                className={contactInputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="asaas-phone" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Telefone / Celular
-              </label>
-              <input
-                id="asaas-phone"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                maxLength={20}
-                value={subaccountForm.phone}
-                onChange={(e) =>
-                  updateSubaccountField({ phone: formatPhoneInput(e.target.value) })
-                }
-                placeholder="(17) 99999-9999"
-                className={contactInputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="asaas-income" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Faturamento / Renda mensal (R$)
-              </label>
-              <input
-                id="asaas-income"
-                type="text"
-                inputMode="decimal"
-                value={subaccountForm.incomeValue}
-                onChange={(e) => updateSubaccountField({ incomeValue: e.target.value })}
-                placeholder="Ex.: 5000"
-                className={contactInputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="asaas-cep" className="mb-1.5 block text-sm font-medium text-slate-700">
-                CEP
-              </label>
-              <input
-                id="asaas-cep"
-                type="text"
-                inputMode="numeric"
-                autoComplete="postal-code"
-                maxLength={9}
-                value={subaccountForm.postalCode}
-                onChange={(e) => {
-                  const postalCode = formatPostalCodeInput(e.target.value);
-                  updateSubaccountField({ postalCode });
-                  // Ao completar os 8 dígitos, completa rua/bairro automaticamente.
-                  const cep = parseCep(postalCode);
-                  if (cep) void fillSubaccountAddressFromCep(cep);
-                }}
-                placeholder="00000-000"
-                aria-describedby={
-                  subaccountCepMessage ? "asaas-cep-message" : undefined
-                }
-                className={contactInputClass}
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  void fillSubaccountAddressFromCep(subaccountForm.postalCode, {
-                    force: true,
+                  updatePixField({
+                    pixKeyType: isPixKeyType(e.target.value)
+                      ? e.target.value
+                      : "",
                   })
                 }
-                disabled={subaccountCepStatus === "loading"}
-                className="mt-1 text-xs font-semibold text-amber-700 underline-offset-2 transition hover:text-amber-800 hover:underline focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
+                disabled={!selectedId}
+                className={contactInputClass}
               >
-                {subaccountCepStatus === "loading"
-                  ? "Buscando endereço..."
-                  : "Buscar endereço pelo CEP"}
-              </button>
-              {subaccountCepMessage && (
-                <p
-                  id="asaas-cep-message"
-                  role="status"
-                  aria-live="polite"
-                  className={`mt-1 text-xs leading-relaxed ${
-                    subaccountCepStatus === "error"
-                      ? "text-amber-700"
-                      : "text-slate-500"
-                  }`}
-                >
-                  {subaccountCepMessage}
-                </p>
-              )}
+                <option value="">Selecione o tipo</option>
+                {PIX_KEY_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {PIX_KEY_TYPE_LABELS[type]}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
-              <label htmlFor="asaas-address" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Endereço (rua/avenida)
+              <label
+                htmlFor="pix-key"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Chave Pix
               </label>
               <input
-                id="asaas-address"
+                id="pix-key"
                 type="text"
-                autoComplete="address-line1"
-                maxLength={120}
-                value={subaccountForm.address}
-                onChange={(e) => updateSubaccountField({ address: e.target.value })}
-                placeholder="Rua das Flores"
+                autoComplete="off"
+                value={pixKey}
+                onChange={(e) => updatePixField({ pixKey: e.target.value })}
+                placeholder={pixKeyPlaceholder}
+                aria-describedby="pix-key-hint"
+                disabled={!selectedId}
                 className={contactInputClass}
               />
+              <p id="pix-key-hint" className="mt-1 text-xs text-slate-500">
+                Precisa ser uma chave cadastrada no seu banco. CPF/CNPJ e
+                telefone podem ser digitados com pontuação — salvamos
+                normalizado.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="pix-merchant-name"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Nome do recebedor
+              </label>
+              <input
+                id="pix-merchant-name"
+                type="text"
+                autoComplete="off"
+                value={pixMerchantName}
+                onChange={(e) =>
+                  updatePixField({ pixMerchantName: e.target.value })
+                }
+                maxLength={PIX_MERCHANT_NAME_MAX_LENGTH}
+                placeholder={establishmentData?.name ?? "Nome da loja"}
+                aria-describedby="pix-merchant-name-hint"
+                disabled={!selectedId}
+                className={contactInputClass}
+              />
+              <p
+                id="pix-merchant-name-hint"
+                className="mt-1 text-xs text-slate-500"
+              >
+                Até {PIX_MERCHANT_NAME_MAX_LENGTH} caracteres. É o nome que
+                aparece no app do banco do cliente; em branco usamos o nome da
+                loja.
+              </p>
             </div>
             <div>
-              <label htmlFor="asaas-address-number" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Número
+              <label
+                htmlFor="pix-merchant-city"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Cidade do recebedor
               </label>
               <input
-                id="asaas-address-number"
+                id="pix-merchant-city"
                 type="text"
-                maxLength={12}
-                value={subaccountForm.addressNumber}
-                onChange={(e) => updateSubaccountField({ addressNumber: e.target.value })}
-                placeholder="123"
+                autoComplete="off"
+                value={pixMerchantCity}
+                onChange={(e) =>
+                  updatePixField({ pixMerchantCity: e.target.value })
+                }
+                maxLength={PIX_MERCHANT_CITY_MAX_LENGTH}
+                placeholder="Cidade da conta"
+                aria-describedby="pix-merchant-city-hint"
+                disabled={!selectedId}
                 className={contactInputClass}
               />
-            </div>
-            <div>
-              <label htmlFor="asaas-complement" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Complemento (opcional)
-              </label>
-              <input
-                id="asaas-complement"
-                type="text"
-                maxLength={60}
-                value={subaccountForm.complement}
-                onChange={(e) => updateSubaccountField({ complement: e.target.value })}
-                placeholder="Sala 2 / Bloco B"
-                className={contactInputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="asaas-province" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Bairro
-              </label>
-              <input
-                id="asaas-province"
-                type="text"
-                maxLength={60}
-                value={subaccountForm.province}
-                onChange={(e) => updateSubaccountField({ province: e.target.value })}
-                placeholder="Centro"
-                className={contactInputClass}
-              />
-            </div>
-            {subaccountIsCompany ? (
-              <div>
-                <label htmlFor="asaas-company-type" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Tipo de empresa
-                </label>
-                <select
-                  id="asaas-company-type"
-                  value={subaccountForm.companyType}
-                  onChange={(e) =>
-                    updateSubaccountField({
-                      companyType: isAsaasCompanyType(e.target.value)
-                        ? e.target.value
-                        : "",
-                    })
-                  }
-                  className={contactInputClass}
-                >
-                  <option value="">Selecione…</option>
-                  {ASAAS_COMPANY_TYPES.map((type) => (
-                    <option key={type} value={type}>
-                      {ASAAS_COMPANY_TYPE_LABELS[type]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div>
-                <label htmlFor="asaas-birthdate" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Data de nascimento (titular)
-                </label>
-                <input
-                  id="asaas-birthdate"
-                  type="date"
-                  value={subaccountForm.birthDate}
-                  onChange={(e) => updateSubaccountField({ birthDate: e.target.value })}
-                  className={contactInputClass}
-                />
-              </div>
-            )}
-            <div className="sm:col-span-2">
-              <label htmlFor="asaas-pix-key" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Chave PIX de resgate
-              </label>
-              <input
-                id="asaas-pix-key"
-                type="text"
-                maxLength={120}
-                value={subaccountForm.pixKey}
-                onChange={(e) => updateSubaccountField({ pixKey: e.target.value })}
-                placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória"
-                aria-describedby="asaas-pix-key-hint"
-                className={contactInputClass}
-              />
-              <p id="asaas-pix-key-hint" className="mt-1 text-xs text-slate-500">
-                Chave usada pela plataforma para repassar os valores dos pedidos.
+              <p
+                id="pix-merchant-city-hint"
+                className="mt-1 text-xs text-slate-500"
+              >
+                Até {PIX_MERCHANT_CITY_MAX_LENGTH} caracteres, exigidos pelo
+                padrão do QR Code Pix.
               </p>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
             <div>
-              <p id="accept-pix-label" className="text-sm font-medium text-slate-800">
-                Aceitar PIX Online no cardápio
+              <p className="text-sm font-medium text-slate-900">
+                Aceitar Pix Direto no checkout
               </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Quando ligado, o cliente paga o pedido via PIX no checkout e o
-                repasse cai na sua conta de recebimento (menos as taxas).
+              <p className="text-xs text-slate-600">
+                A opção só aparece para o cliente com uma chave válida salva.
               </p>
             </div>
             <button
               type="button"
               role="switch"
-              aria-checked={subaccountForm.acceptPixOnline}
-              aria-labelledby="accept-pix-label"
-              onClick={() =>
-                updateSubaccountField({
-                  acceptPixOnline: !subaccountForm.acceptPixOnline,
-                })
-              }
-              disabled={!selectedId || isSavingSubaccount}
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-60 ${
-                subaccountForm.acceptPixOnline ? "bg-yellow-400" : "bg-slate-200"
-              }`}
+              aria-checked={pixEnabled}
+              onClick={() => updatePixField({ pixEnabled: !pixEnabled })}
+              disabled={!selectedId || isSavingPixDirect}
+              className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-slate-200 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <span className="sr-only">
-                {subaccountForm.acceptPixOnline ? "Desativar" : "Ativar"} PIX online
-              </span>
               <span
-                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                  subaccountForm.acceptPixOnline ? "translate-x-6" : "translate-x-1"
+                aria-hidden="true"
+                className={`relative h-5 w-10 rounded-full transition ${
+                  pixEnabled ? "bg-emerald-500" : "bg-slate-300"
                 }`}
-              />
+              >
+                <span
+                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition ${
+                    pixEnabled ? "translate-x-5" : "translate-x-0.5"
+                  }`}
+                />
+              </span>
+              {pixEnabled ? "Desativar" : "Ativar"} Pix Direto
             </button>
           </div>
 
-          {establishmentData && establishmentData.asaas_account_id === undefined && (
+          {establishmentData && establishmentData.pix_enabled === undefined && (
             <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-700">
-              As colunas de pagamento online ainda não existem no banco. Execute a
+              As colunas do Pix Direto ainda não existem no banco. Execute a
               migração{" "}
-              <code>20261110000027_add_asaas_subaccount_to_establishments.sql</code>{" "}
-              no SQL Editor do Supabase para conectar o recebimento online.
+              <code>20261130000001_add_pix_direct_to_establishments.sql</code>{" "}
+              no SQL Editor do Supabase para salvar esta configuração.
             </p>
           )}
 
-          {subaccountError && (
-            <p className="mt-3 text-sm text-red-600">{subaccountError}</p>
+          {pixDirectError && (
+            <p className="mt-3 text-sm text-red-600">{pixDirectError}</p>
           )}
-          {subaccountSuccess && (
+          {pixDirectSuccess && (
             <p className="mt-3 flex items-center gap-2 text-sm text-green-600">
               <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
-              {subaccountSuccess}
+              {pixDirectSuccess}
+            </p>
+          )}
+          {pixDirectWarning && (
+            <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-700">
+              {pixDirectWarning}
             </p>
           )}
 
           <div className="mt-4 flex justify-end">
             <button
               type="button"
-              onClick={() => void handleSaveSubaccount()}
-              disabled={isSavingSubaccount || !selectedId}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-5 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={() => void handleSavePixDirect()}
+              disabled={isSavingPixDirect || !selectedId}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-emerald-500/30 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSavingSubaccount ? (
+              {isSavingPixDirect ? (
                 <>
-                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-transparent" />
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-transparent" />
                   Salvando...
                 </>
-              ) : subaccountConnected ? (
-                "Salvar recebimento online"
               ) : (
-                "Conectar recebimento online"
+                "Salvar Pix Direto"
               )}
             </button>
           </div>

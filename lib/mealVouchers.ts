@@ -6,8 +6,7 @@
  * pelo checkout (`CheckoutForm`) e por `POST /api/orders`.
  *
  * Regra: a modalidade é SEMPRE presencial — o entregador leva a maquininha e
- * cobra no cartão de vale do cliente. Nada passa pelo gateway online (PIX
- * Asaas) nem pelo split de pagamentos.
+ * cobra no cartão de vale do cliente. Nada passa pelo checkout online.
  */
 
 /** Valor de `orders.payment_method` para pagamento com vale na entrega. */
