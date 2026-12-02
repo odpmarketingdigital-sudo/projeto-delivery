@@ -86,7 +86,7 @@ export function CancelSubscriptionModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="cancel-subscription-title"
-        className="w-full max-w-md rounded-2xl border border-red-200 bg-white shadow-xl"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-red-200 bg-white shadow-xl"
       >
         <div className="px-5 py-5">
           <h2

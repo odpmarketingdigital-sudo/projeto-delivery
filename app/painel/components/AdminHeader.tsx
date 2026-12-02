@@ -5,13 +5,15 @@ import Link from "next/link";
 import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import { SidebarMenuButton } from "./PanelShell";
+import { TrialNoticeButton } from "./TrialNotice";
 
 /**
  * Barra superior da área de conteúdo do painel.
  *
  * A navegação principal vive na sidebar escura (<PanelShell>); aqui ficam
  * apenas o atalho mobile do menu, a identificação do painel, o contexto
- * (papel/loja) e o botão "Ver Meu Cardápio".
+ * (papel/loja), o atalho do aviso de teste/assinatura (<TrialNoticeButton>,
+ * discreto) e o botão "Ver Meu Cardápio".
  *
  * O slug da vitrine pública é consultado via RLS porque o componente só recebe
  * o `establishment_id` (o admin lê a própria loja; o super admin, qualquer
@@ -85,8 +87,8 @@ export function AdminHeader({
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div className="flex min-h-16 items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-h-14 items-center justify-between gap-2 px-3 py-2 sm:min-h-16 sm:gap-3 sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <SidebarMenuButton />
 
           <Link
@@ -123,6 +125,10 @@ export function AdminHeader({
 
         <div className="flex items-center gap-2">
           {badge}
+
+          {/* Atalho para o modal de teste/assinatura (substitui a faixa alta
+              que empurrava o conteúdo no celular). */}
+          <TrialNoticeButton />
 
           <span className="hidden items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 sm:inline-flex">
             <span

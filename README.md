@@ -63,6 +63,34 @@ suspensão automática por data).
   15 dias, com botão direto para a fatura no Asaas
   (`establishments.payment_invoice_url`) e link para `/painel/assinatura`.
 
+### Liberação manual pelo Super Admin (`/painel/admin/assinantes`)
+
+`PATCH /api/admin/subscriptions` (`requireSuperAdmin`) atende os pagamentos fora
+do Asaas (Pix direto, dinheiro ou cortesia):
+
+- `activate` (+ `days`) — ativa o plano (`subscription_status = 'active'`) e
+  estende `trial_ends_at`. A tela oferece **30 dias**, **6 meses** (180 dias) e
+  **1 ano** (365 dias), cada opção já com a nova data de vencimento. Sem `days` a
+  rota mantém os 30 dias (compatibilidade com chamadas antigas);
+- `unblock` — devolve o acesso de uma loja bloqueada **mantendo** o vencimento
+  atual; só é aceito quando essa data ainda está no futuro (do contrário use
+  `activate` para escolher um novo período). Na tabela, o botão aparece como
+  **Desbloquear** quando a loja está `canceled`;
+- `extend_trial` — `trialing` + `+15 dias` de trial;
+- `cancel` — `canceled`, derrubando painel e vitrine. É a única ação de bloqueio
+  da tela: não existe um "Cancelar" duplicado.
+
+O cálculo das datas vem de `extendSubscriptionDate`
+([`lib/subscriptions.ts`](lib/subscriptions.ts)): a base é o **maior** valor
+entre o vencimento atual e agora — nunca encurta um período já pago e nunca
+conta a partir de uma data vencida.
+
+A lixeira da linha exclui a loja definitivamente via
+`DELETE /api/admin/delete-establishment` (apaga a conta de acesso e, pelo
+`on delete cascade`, pedidos, cardápio, clientes, cupons, fidelidade e
+integrações). O botão só habilita depois de digitar o **nome exato** do
+estabelecimento.
+
 Passo a passo de configuração do webhook (Sandbox e Produção):
 [`docs/asaas-webhook.md`](docs/asaas-webhook.md).
 

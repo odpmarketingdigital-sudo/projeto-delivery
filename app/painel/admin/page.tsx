@@ -431,7 +431,7 @@ export default function AdminEstabelecimentosPage() {
     <div className="flex flex-1 flex-col text-slate-900">
       <AdminHeader establishmentId={null} isSuperAdmin={isSuperAdmin} />
 
-      <main className="px-4 py-8 sm:px-6 lg:px-10">
+      <main className="overflow-x-hidden px-4 py-8 sm:px-6 lg:px-10">
         <div className="mx-auto max-w-6xl">
         {/* Cabeçalho */}
         <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

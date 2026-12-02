@@ -6,12 +6,16 @@ import {
   restoreStoreAfterPayment,
 } from "@/lib/storeAvailability";
 import {
+  MAX_MANUAL_PLAN_DAYS,
   MAX_TRIAL_EXTENSION_DAYS,
   MANUAL_ACTIVATION_DAYS,
   SUBSCRIPTION_STATUSES,
   TRIAL_EXTENSION_DAYS,
   extendSubscriptionDate,
+  formatDateBR,
   isSubscriptionStatus,
+  isValidManualPlanDays,
+  manualPlanLabel,
   type SubscriptionStatus,
 } from "@/lib/subscriptions";
 
@@ -25,9 +29,15 @@ import {
  *
  * GET  ?search=&status=&page=&pageSize=
  *      → `{ establishments, pagination, schemaPending }`
- * PATCH `{ id, action: "activate" | "extend_trial" | "cancel" | "set_status",
- *         days?, subscription_status?, trial_ends_at? }`
+ * PATCH `{ id, action: "activate" | "unblock" | "extend_trial" | "cancel" |
+ *         "set_status", days?, subscription_status?, trial_ends_at? }`
  *      → `{ establishment, message }`
+ *
+ * `activate` aceita `days` (1..3650) para as opções do painel (30 dias,
+ * 6 meses = 180 dias e 1 ano = 365 dias); sem `days` mantém a mensalidade.
+ *
+ * A exclusão definitiva da loja (e da conta de acesso) fica em
+ * `DELETE /api/admin/delete-establishment`.
  *
  * Escritas via service role key (bypass de RLS); as colunas de assinatura vêm
  * da migração 20261110000012.
@@ -68,6 +78,7 @@ interface SubscriberRow {
 /** Ações rápidas aceitas no PATCH. */
 const ADMIN_ACTIONS = [
   "activate",
+  "unblock",
   "extend_trial",
   "cancel",
   "set_status",
@@ -280,7 +291,10 @@ function migrationPending() {
 /**
  * PATCH — ações manuais do Super Admin sobre uma loja.
  *
- * - `activate`: status `active` + `trial_ends_at` renovado por 30 dias;
+ * - `activate`: status `active` + `trial_ends_at` renovado por `days`
+ *   (padrão 30 dias; o painel oferece 30 dias, 6 meses e 1 ano);
+ * - `unblock`: desbloqueia uma loja `canceled` mantendo o vencimento atual
+ *   (só é aceito quando ainda há período coberto no futuro);
  * - `extend_trial`: status `trialing` + `trial_ends_at` +15 dias (ou `days`);
  * - `cancel`: status `canceled` (bloqueia o painel pelo paywall);
  * - `set_status`: define `subscription_status` e, opcionalmente, a data.
@@ -313,7 +327,7 @@ export async function PATCH(request: Request) {
 
   if (!action) {
     return fail(
-      "Informe uma ação válida: activate, extend_trial, cancel ou set_status.",
+      `Informe uma ação válida: ${ADMIN_ACTIONS.join(", ")}.`,
       400
     );
   }
@@ -351,13 +365,57 @@ export async function PATCH(request: Request) {
 
   switch (action) {
     case "activate": {
+      // Duração escolhida no painel (30 dias, 6 meses ou 1 ano). Sem `days`
+      // mantém a ativação mensal padrão, preservando clientes antigos da API.
+      let days = MANUAL_ACTIVATION_DAYS;
+
+      if (body.days !== undefined) {
+        if (!isValidManualPlanDays(body.days)) {
+          return fail(
+            `Informe uma duração em dias entre 1 e ${MAX_MANUAL_PLAN_DAYS}.`,
+            400
+          );
+        }
+        days = body.days;
+      }
+
       nextStatus = "active";
-      nextTrialEndsAt = extendSubscriptionDate(
-        current.trial_ends_at,
-        MANUAL_ACTIVATION_DAYS,
-        now
-      );
-      message = `Plano ativado e acesso renovado por ${MANUAL_ACTIVATION_DAYS} dias.`;
+      nextTrialEndsAt = extendSubscriptionDate(current.trial_ends_at, days, now);
+
+      const dueDate = formatDateBR(nextTrialEndsAt);
+      message =
+        `Plano ativado por ${manualPlanLabel(days)}` +
+        (dueDate ? ` (vence em ${dueDate}).` : ".");
+      break;
+    }
+
+    case "unblock": {
+      /**
+       * Desbloquear NÃO inventa dias grátis: só devolve o acesso quando ainda
+       * existe período coberto pelo vencimento atual (a loja foi bloqueada no
+       * meio de um trial ou de um mês já pago). Quando a data já passou, o
+       * painel oferece "Ativar plano" para o Super Admin escolher a duração.
+       */
+      const currentMs = current.trial_ends_at
+        ? Date.parse(current.trial_ends_at)
+        : Number.NaN;
+
+      if (!Number.isFinite(currentMs) || currentMs <= now.getTime()) {
+        return fail(
+          "O vencimento já passou. Escolha uma duração em \"Ativar plano\" " +
+            "para liberar o acesso.",
+          400
+        );
+      }
+
+      nextStatus = "active";
+      // Mantém `trial_ends_at`: o período já coberto continua valendo.
+      nextTrialEndsAt = undefined;
+
+      const dueDate = formatDateBR(current.trial_ends_at);
+      message = dueDate
+        ? `Acesso desbloqueado até ${dueDate}.`
+        : "Acesso desbloqueado.";
       break;
     }
 

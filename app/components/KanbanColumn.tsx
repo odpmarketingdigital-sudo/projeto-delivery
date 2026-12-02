@@ -116,7 +116,7 @@ export function KanbanColumn({
             : "border-slate-200 bg-slate-100"
       }`}
     >
-      <h2 className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 text-xs font-bold uppercase tracking-widest text-slate-600">
+      <h2 className="flex items-center gap-2 border-b border-slate-200 px-3 py-2.5 text-xs font-bold uppercase tracking-widest text-slate-600 sm:px-4 sm:py-3">
         <span className={`inline-flex h-2.5 w-2.5 rounded-full ${meta.dotClass}`} />
         {title}
         <span className="ml-auto rounded-full bg-white px-2 py-0.5 text-[10px] tabular-nums text-slate-600 ring-1 ring-slate-200">
@@ -124,15 +124,15 @@ export function KanbanColumn({
         </span>
       </h2>
       {note && (
-        <p className="border-b border-slate-200 bg-white/60 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+        <p className="border-b border-slate-200 bg-white/60 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:px-4">
           {note}
         </p>
       )}
 
-      <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+      <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:gap-3 sm:p-4">
         {orders.length === 0 ? (
           <p
-            className={`rounded-lg px-3 py-2 text-center text-xs font-medium ${
+            className={`rounded-lg px-3 py-1.5 text-center text-[11px] font-medium sm:py-2 sm:text-xs ${
               isDragOver
                 ? "bg-white text-amber-700 ring-1 ring-amber-300"
                 : "bg-slate-200 text-slate-500"

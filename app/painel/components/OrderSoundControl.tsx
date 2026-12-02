@@ -86,7 +86,7 @@ export function OrderSoundControl({
         }}
         aria-label={ariaLabel}
         title={error ?? ariaLabel}
-        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold transition focus:outline-none focus:ring-2 focus:ring-amber-400/50 ${colorClass}`}
+        className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition focus:outline-none focus:ring-2 focus:ring-amber-400/50 ${colorClass}`}
       >
         {isEnabled && !isMuted ? <SpeakerOnIcon /> : <SpeakerOffIcon />}
         <span>{label}</span>
@@ -94,7 +94,7 @@ export function OrderSoundControl({
       {error && (
         <span
           role="alert"
-          className="max-w-[220px] text-[11px] leading-snug text-red-600"
+          className="max-w-[10rem] text-[11px] leading-snug text-red-600 sm:max-w-[220px]"
         >
           {error}
         </span>

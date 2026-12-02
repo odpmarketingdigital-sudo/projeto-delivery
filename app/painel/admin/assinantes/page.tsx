@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -10,8 +11,9 @@ import Link from "next/link";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useAuth } from "@/context/AuthContext";
 import {
-  MANUAL_ACTIVATION_DAYS,
+  MANUAL_PLAN_OPTIONS,
   TRIAL_EXTENSION_DAYS,
+  extendSubscriptionDate,
   type SubscriptionStatus,
 } from "@/lib/subscriptions";
 
@@ -52,7 +54,7 @@ interface SubscribersResponse {
 type StatusFilter = "todos" | SubscriptionStatus;
 
 /** Ações rápidas suportadas por `PATCH /api/admin/subscriptions`. */
-type RowAction = "activate" | "extend_trial" | "cancel";
+type RowAction = "activate" | "unblock" | "extend_trial" | "cancel";
 
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: "todos", label: "Todos os status" },
@@ -105,6 +107,27 @@ function daysUntil(iso?: string | null): number | null {
   return Math.ceil((date.getTime() - Date.now()) / 86_400_000);
 }
 
+/**
+ * `true` quando a loja está bloqueada manualmente.
+ *
+ * O bloqueio do Super Admin grava `subscription_status = 'canceled'` (mesmo
+ * valor do cancelamento pelo gateway) — é esse status que o paywall usa para
+ * tirar o painel e a vitrine do ar.
+ */
+function isBlockedRow(row: SubscriberRow): boolean {
+  return row.subscription_status === "canceled";
+}
+
+/**
+ * `true` quando o vencimento atual ainda está no futuro, ou seja, existe
+ * período pago/testado a ser devolvido por um "Desbloquear".
+ */
+function hasCoveredPeriod(iso?: string | null): boolean {
+  if (!iso) return false;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms > Date.now();
+}
+
 /** Link do WhatsApp a partir do número cadastrado (somente dígitos). */
 function whatsappHref(row: SubscriberRow): string | null {
   const raw = row.whatsapp || row.phone;
@@ -138,9 +161,16 @@ function expiryInfo(row: SubscriberRow): { label: string; date: string | null } 
  *
  * Exclusiva do Super Admin. Lista todas as lojas com os dados de cobrança e
  * permite ações manuais via `PATCH /api/admin/subscriptions`:
- *  - "Ativar": `active` + vencimento renovado por 30 dias (Pix direto/cortesia);
- *  - "+15 dias": prorroga o trial mantendo `trialing`;
+ *  - "Ativar plano": abre as opções de 30 dias, 6 meses (180 dias) e 1 ano
+ *    (365 dias), cada uma com a data de vencimento resultante;
+ *  - "Desbloquear": aparece no lugar de "Ativar plano" quando a loja está
+ *    `canceled` (fluxo de bloqueio do Super Admin);
+ *  - "Trial +15 dias": prorroga o trial mantendo `trialing`;
  *  - "Bloquear": `canceled` (o paywall bloqueia o painel da loja).
+ *
+ * O ícone de lixeira remove a loja definitivamente (pedidos, cardápio,
+ * clientes, cupons etc.) via `DELETE /api/admin/delete-establishment`, sempre
+ * depois de digitar o nome exato do estabelecimento.
  *
  * Busca, filtro de status e paginação são resolvidos na API (server-side).
  */
@@ -171,7 +201,17 @@ export default function AdminAssinantesPage() {
 
   // Chave `${id}:${action}` da ação em andamento (desabilita os botões da linha).
   const [pendingKey, setPendingKey] = useState<string | null>(null);
-  const [cancelTarget, setCancelTarget] = useState<SubscriberRow | null>(null);
+  /** Linha do modal "Ativar plano"/"Desbloquear". */
+  const [planTarget, setPlanTarget] = useState<SubscriberRow | null>(null);
+  /** Duração em andamento no modal (dias) — exibe o spinner da opção. */
+  const [pendingDays, setPendingDays] = useState<number | null>(null);
+  /** Linha do modal de bloqueio. */
+  const [blockTarget, setBlockTarget] = useState<SubscriberRow | null>(null);
+  /** Linha do modal de exclusão definitiva. */
+  const [deleteTarget, setDeleteTarget] = useState<SubscriberRow | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
 
   /** Consulta paginada na API (search/filtro/ordem resolvidos no servidor). */
   const fetchSubscribers = useCallback(
@@ -258,9 +298,20 @@ export default function AdminAssinantesPage() {
     setReloadKey((key) => key + 1);
   }, []);
 
-  /** Executa uma ação manual e recarrega a lista. */
+  /**
+   * Executa uma ação manual (`PATCH /api/admin/subscriptions`) e recarrega a
+   * lista. Devolve `true` quando a API confirmou a mudança — usado pelos modais
+   * para se fecharem apenas em caso de sucesso.
+   *
+   * `extra` carrega campos adicionais aceitos pela rota; hoje só `days`, a
+   * duração escolhida em "Ativar plano" (30 dias, 6 meses ou 1 ano).
+   */
   const runAction = useCallback(
-    async (row: SubscriberRow, action: RowAction) => {
+    async (
+      row: SubscriberRow,
+      action: RowAction,
+      extra?: { days?: number }
+    ): Promise<boolean> => {
       const key = `${row.id}:${action}`;
       setPendingKey(key);
       setActionError(null);
@@ -270,7 +321,7 @@ export default function AdminAssinantesPage() {
         const res = await fetch("/api/admin/subscriptions", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: row.id, action }),
+          body: JSON.stringify({ id: row.id, action, ...extra }),
         });
         const data = await res.json().catch(() => ({}));
 
@@ -292,12 +343,15 @@ export default function AdminAssinantesPage() {
           setRows(refreshed.establishments);
           setPagination(refreshed.pagination);
         }
+
+        return true;
       } catch (error) {
         setActionError(
           error instanceof Error
             ? error.message
             : "Não foi possível atualizar a assinatura."
         );
+        return false;
       } finally {
         setPendingKey(null);
       }
@@ -305,13 +359,83 @@ export default function AdminAssinantesPage() {
     [fetchSubscribers, page]
   );
 
+  /** Ativa o plano pela duração escolhida no modal (30 dias/6 meses/1 ano). */
+  const handlePlanSelect = useCallback(
+    async (days: number) => {
+      if (!planTarget) return;
+
+      setPendingDays(days);
+      const ok = await runAction(planTarget, "activate", { days });
+      setPendingDays(null);
+
+      if (ok) setPlanTarget(null);
+    },
+    [planTarget, runAction]
+  );
+
+  /**
+   * "Desbloquear" sem escolher duração: devolve o acesso até o vencimento
+   * atual. A API recusa quando essa data já passou — nesse caso o Super Admin
+   * precisa ativar um plano, então o modal mantém as três opções habilitadas.
+   */
+  const handleUnblock = useCallback(async () => {
+    if (!planTarget) return;
+
+    const ok = await runAction(planTarget, "unblock");
+    if (ok) setPlanTarget(null);
+  }, [planTarget, runAction]);
+
+  /** Exclui a loja (e a conta de acesso) permanentemente. */
+  const handleDelete = useCallback(async () => {
+    if (!deleteTarget || isDeleting) return;
+
+    setIsDeleting(true);
+    setDeleteError(null);
+    setActionError(null);
+
+    try {
+      const res = await fetch("/api/admin/delete-establishment", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: deleteTarget.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        throw new Error(data.error || "Não foi possível excluir a loja.");
+      }
+
+      const deletedName = deleteTarget.name?.trim() || "Estabelecimento";
+      setDeleteTarget(null);
+      setNotice(`${deletedName} foi excluído definitivamente.`);
+
+      const refreshed = await fetchSubscribers(page);
+
+      // A exclusão pode esvaziar a página atual: volta uma para não exibir vazio.
+      if (refreshed.establishments.length === 0 && page > 1) {
+        setPage(page - 1);
+      } else {
+        setRows(refreshed.establishments);
+        setPagination(refreshed.pagination);
+      }
+    } catch (error) {
+      setDeleteError(
+        error instanceof Error
+          ? error.message
+          : "Não foi possível excluir a loja."
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  }, [deleteTarget, fetchSubscribers, isDeleting, page]);
+
   const hasFilters = search.length > 0 || statusFilter !== "todos";
 
   return (
     <div className="flex flex-1 flex-col text-slate-900">
       <AdminHeader establishmentId={null} isSuperAdmin={isSuperAdmin} />
 
-      <main className="px-4 py-8 sm:px-6 lg:px-10">
+      <main className="overflow-x-hidden px-4 py-8 sm:px-6 lg:px-10">
         <div className="mx-auto max-w-7xl">
           <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
@@ -549,6 +673,7 @@ export default function AdminAssinantesPage() {
                         pendingKey === `${row.id}:${action}`;
                       const isRowPending =
                         pendingKey?.startsWith(`${row.id}:`) ?? false;
+                      const blocked = isBlockedRow(row);
 
                       return (
                         <tr
@@ -634,17 +759,24 @@ export default function AdminAssinantesPage() {
                           </td>
 
                           <td className="px-4 py-4">
-                            <div className="flex flex-wrap justify-end gap-2">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {/* Ativar plano: abre as durações (30 dias, 6 meses
+                                  e 1 ano). Em loja bloqueada vira "Desbloquear". */}
                               <button
                                 type="button"
-                                onClick={() => void runAction(row, "activate")}
+                                onClick={() => {
+                                  setActionError(null);
+                                  setPlanTarget(row);
+                                }}
                                 disabled={isRowPending}
-                                title={`Ativar assinatura por ${MANUAL_ACTIVATION_DAYS} dias (pagamento direto/cortesia)`}
-                                className="rounded-lg bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                title={
+                                  blocked
+                                    ? "Escolha por quanto tempo liberar o acesso da loja"
+                                    : "Ativar o plano por 30 dias, 6 meses ou 1 ano"
+                                }
+                                className="rounded-lg bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
                               >
-                                {isPending("activate")
-                                  ? "Ativando..."
-                                  : `Ativar ${MANUAL_ACTIVATION_DAYS} dias`}
+                                {blocked ? "Desbloquear" : "Ativar plano"}
                               </button>
 
                               <button
@@ -654,21 +786,41 @@ export default function AdminAssinantesPage() {
                                 }
                                 disabled={isRowPending}
                                 title={`Prorrogar o período de testes por ${TRIAL_EXTENSION_DAYS} dias`}
-                                className="rounded-lg bg-sky-100 px-2.5 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                className="rounded-lg bg-sky-100 px-2.5 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-200 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {isPending("extend_trial")
                                   ? "Prorrogando..."
                                   : `Trial +${TRIAL_EXTENSION_DAYS} dias`}
                               </button>
 
+                              {/* Bloquear só aparece quando há acesso para
+                                  bloquear — evita duplicar com "Cancelar". */}
+                              {!blocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBlockTarget(row)}
+                                  disabled={isRowPending}
+                                  title="Bloquear o acesso da loja imediatamente"
+                                  className="rounded-lg bg-red-100 px-2.5 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  Bloquear
+                                </button>
+                              )}
+
                               <button
                                 type="button"
-                                onClick={() => setCancelTarget(row)}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(row);
+                                }}
                                 disabled={isRowPending}
-                                title="Bloquear o acesso da loja imediatamente"
-                                className="rounded-lg bg-red-100 px-2.5 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                aria-label={`Excluir ${
+                                  row.name || "estabelecimento"
+                                } definitivamente`}
+                                title="Excluir estabelecimento (remoção definitiva)"
+                                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
                               >
-                                Bloquear
+                                <TrashIcon />
                               </button>
                             </div>
                           </td>
@@ -715,56 +867,440 @@ export default function AdminAssinantesPage() {
       </main>
 
       {/* Confirmação de bloqueio */}
-      {cancelTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4 py-6">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="cancel-subscription-title"
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <h2
-              id="cancel-subscription-title"
-              className="text-lg font-bold text-slate-900"
-            >
-              Bloquear assinante?
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              O acesso de{" "}
-              <strong className="text-slate-800">
-                {cancelTarget.name || "esta loja"}
-              </strong>{" "}
-              será bloqueado imediatamente (status{" "}
-              <code className="font-mono text-xs text-slate-700">canceled</code>).
-              Você pode reativar depois pela ação{" "}
-              <strong className="text-slate-800">Ativar</strong>.
-            </p>
+      {blockTarget && (
+        <BlockSubscriberModal
+          row={blockTarget}
+          isBusy={pendingKey !== null}
+          onCancel={() => setBlockTarget(null)}
+          onConfirm={() => {
+            const target = blockTarget;
+            setBlockTarget(null);
+            void runAction(target, "cancel");
+          }}
+        />
+      )}
 
-            <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={() => setCancelTarget(null)}
-                disabled={pendingKey !== null}
-                className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Manter assinatura
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = cancelTarget;
-                  setCancelTarget(null);
-                  void runAction(target, "cancel");
-                }}
-                disabled={pendingKey !== null}
-                className="rounded-xl bg-red-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Bloquear acesso
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Ativar plano / Desbloquear */}
+      {planTarget && (
+        <ActivatePlanModal
+          row={planTarget}
+          pendingDays={pendingDays}
+          isUnblocking={pendingKey === `${planTarget.id}:unblock`}
+          error={actionError}
+          onSelectDays={(days) => void handlePlanSelect(days)}
+          onUnblock={() => void handleUnblock()}
+          onClose={() => setPlanTarget(null)}
+        />
+      )}
+
+      {/* Exclusão definitiva (lojas de teste) */}
+      {deleteTarget && (
+        <DeleteSubscriberModal
+          row={deleteTarget}
+          isDeleting={isDeleting}
+          error={deleteError}
+          onCancel={() => {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
+          onConfirm={() => void handleDelete()}
+        />
       )}
     </div>
   );
 }
+
+/** Ícone de lixeira usado no botão discreto de exclusão da linha. */
+function TrashIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-4 w-4"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={2}
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Comportamento comum dos modais desta tela: trava o scroll do body e fecha
+ * com ESC (exceto durante uma requisição). O callback fica em uma ref para o
+ * efeito não ser remontado a cada render do componente pai.
+ */
+function useModalDismiss(isBusy: boolean, onClose: () => void) {
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isBusy) onCloseRef.current();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isBusy]);
+}
+
+/** Confirmação do bloqueio manual (status `canceled`). */
+function BlockSubscriberModal({
+  row,
+  isBusy,
+  onCancel,
+  onConfirm,
+}: {
+  row: SubscriberRow;
+  /** Requisição em andamento (desabilita os botões). */
+  isBusy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useModalDismiss(isBusy, onCancel);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:px-4 sm:py-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="block-subscriber-title"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl sm:p-6"
+      >
+        <h2
+          id="block-subscriber-title"
+          className="text-lg font-bold text-slate-900"
+        >
+          Bloquear assinante?
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+          O acesso de{" "}
+          <strong className="text-slate-800">{row.name || "esta loja"}</strong>{" "}
+          será bloqueado imediatamente (status{" "}
+          <code className="font-mono text-xs text-slate-700">canceled</code>): o
+          painel e o cardápio público saem do ar. Use{" "}
+          <strong className="text-slate-800">Desbloquear</strong> para liberar
+          de novo.
+        </p>
+
+        <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isBusy}
+            className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Manter assinatura
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={isBusy}
+            className="rounded-xl bg-red-500 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Bloquear acesso
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Modal "Ativar plano" / "Desbloquear".
+ *
+ * Mostra as três durações do painel (30 dias, 6 meses e 1 ano) já com a data de
+ * vencimento resultante — calculada com `extendSubscriptionDate`, a mesma regra
+ * usada pela API (soma a partir do vencimento atual quando ele ainda está no
+ * futuro; a partir de hoje quando a loja está vencida, em teste ou cancelada).
+ *
+ * Em loja bloqueada (`canceled`) com período ainda coberto, a primeira opção
+ * devolve o acesso até o vencimento atual sem conceder dias novos.
+ */
+function ActivatePlanModal({
+  row,
+  pendingDays,
+  isUnblocking,
+  error,
+  onSelectDays,
+  onUnblock,
+  onClose,
+}: {
+  row: SubscriberRow;
+  /** Duração em andamento (null quando nenhuma opção foi escolhida). */
+  pendingDays: number | null;
+  /** Requisição de "Desbloquear agora" em andamento. */
+  isUnblocking: boolean;
+  /** Erro devolvido pela API (exibido dentro do modal). */
+  error: string | null;
+  onSelectDays: (days: number) => void;
+  onUnblock: () => void;
+  onClose: () => void;
+}) {
+  const blocked = isBlockedRow(row);
+  const isBusy = pendingDays !== null || isUnblocking;
+  const canRestoreNow = blocked && hasCoveredPeriod(row.trial_ends_at);
+  const currentDueLabel = formatDate(row.trial_ends_at);
+
+  useModalDismiss(isBusy, onClose);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:px-4 sm:py-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="activate-plan-title"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl sm:p-6"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2
+              id="activate-plan-title"
+              className="text-lg font-bold text-slate-900"
+            >
+              {blocked ? "Desbloquear loja" : "Ativar plano"}
+            </h2>
+            <p className="mt-0.5 truncate text-sm text-slate-600">
+              {row.name || "Estabelecimento"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isBusy}
+            aria-label="Fechar"
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            ✕
+          </button>
+        </div>
+
+        <p className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600">
+          O período é somado ao vencimento atual
+          {currentDueLabel ? ` (${currentDueLabel})` : ""} quando ele ainda está
+          no futuro; lojas vencidas, em teste ou canceladas contam a partir de
+          hoje.
+        </p>
+
+        {canRestoreNow && (
+          <button
+            type="button"
+            onClick={onUnblock}
+            disabled={isBusy}
+            className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-3 text-left transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span className="min-w-0">
+              <span className="block text-sm font-bold text-emerald-800">
+                Desbloquear agora
+              </span>
+              <span className="block text-xs text-emerald-700">
+                Mantém o vencimento atual
+                {currentDueLabel ? ` (${currentDueLabel})` : ""}
+              </span>
+            </span>
+            <span className="shrink-0 text-xs font-bold text-emerald-700">
+              {isUnblocking ? "Liberando..." : "Desbloquear"}
+            </span>
+          </button>
+        )}
+
+        <p className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          {blocked ? "Ou libere por um novo período" : "Escolha o período"}
+        </p>
+
+        <ul className="mt-2 space-y-2">
+          {MANUAL_PLAN_OPTIONS.map((option) => {
+            const nextDue = extendSubscriptionDate(
+              row.trial_ends_at,
+              option.days
+            );
+            const nextDueLabel = formatDate(nextDue) ?? "—";
+            const isPending = pendingDays === option.days;
+
+            return (
+              <li key={option.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelectDays(option.days)}
+                  disabled={isBusy}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-3 text-left transition hover:border-amber-300 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold text-slate-900">
+                      {option.label}
+                    </span>
+                    <span className="block text-xs text-slate-500">
+                      {option.shortLabel} · vence em{" "}
+                      <span className="font-semibold text-slate-700">
+                        {nextDueLabel}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs font-bold text-slate-500">
+                    {isPending ? "Ativando..." : "→"}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
+          O status passa para <code className="font-mono">active</code> e o
+          cardápio público volta ao ar automaticamente.
+        </p>
+
+        {error && (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700"
+          >
+            {error}
+          </p>
+        )}
+
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isBusy}
+          className="mt-5 w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          Cancelar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Confirmação da exclusão definitiva de uma loja.
+ *
+ * Pensado para limpar lojas de teste: apaga a conta de acesso e, pelo
+ * `on delete cascade`, pedidos, cardápio (produtos/categorias/adicionais),
+ * clientes, cupons, fidelidade e integrações do estabelecimento.
+ *
+ * Proteção obrigatória: só habilita "Excluir definitivamente" depois que o
+ * Super Admin digita o nome exato do estabelecimento.
+ */
+function DeleteSubscriberModal({
+  row,
+  isDeleting,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  row: SubscriberRow;
+  isDeleting: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  // Estabelecimentos sem nome (base legada) caem no próprio id.
+  const expected = row.name?.trim() || row.id;
+  const [typed, setTyped] = useState("");
+  const canDelete = typed.trim() === expected && !isDeleting;
+
+  useModalDismiss(isDeleting, onCancel);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:px-4 sm:py-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-subscriber-title"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-red-200 bg-white p-5 shadow-2xl sm:rounded-2xl sm:p-6"
+      >
+        <h2
+          id="delete-subscriber-title"
+          className="text-lg font-bold text-slate-900"
+        >
+          Excluir estabelecimento?
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+          <strong className="text-slate-800">{row.name || expected}</strong> e
+          todos os seus dados serão removidos <strong>permanentemente</strong>.
+        </p>
+
+        <ul className="mt-3 space-y-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-700">
+          <li>• Pedidos, cardápio (produtos, categorias e adicionais)</li>
+          <li>• Clientes, cupons e programa de fidelidade</li>
+          <li>• Integrações, configurações e a conta de acesso</li>
+        </ul>
+
+        <p className="mt-3 text-xs text-slate-500">
+          Esta ação não pode ser desfeita. Se a intenção é apenas suspender o
+          acesso, use <strong className="text-slate-700">Bloquear</strong>.
+        </p>
+
+        <label
+          htmlFor="delete-subscriber-confirm"
+          className="mt-4 block text-xs font-semibold text-slate-700"
+        >
+          Digite{" "}
+          <span className="font-mono text-slate-900">{expected}</span> para
+          confirmar
+        </label>
+        <input
+          id="delete-subscriber-confirm"
+          type="text"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          disabled={isDeleting}
+          autoComplete="off"
+          autoFocus
+          placeholder={expected}
+          className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 outline-none transition focus:border-red-400 disabled:cursor-not-allowed disabled:opacity-60"
+        />
+
+        {error && (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700"
+          >
+            {error}
+          </p>
+        )}
+
+        <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isDeleting}
+            className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={!canDelete}
+            title={
+              canDelete
+                ? "Remover a loja e todos os dados definitivamente"
+                : `Digite "${expected}" para habilitar`
+            }
+            className="rounded-xl bg-red-500 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isDeleting ? "Excluindo..." : "Excluir definitivamente"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

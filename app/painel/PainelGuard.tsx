@@ -12,7 +12,7 @@ import {
 } from "./components/SubscriptionProvider";
 import { PanelShell } from "./components/PanelShell";
 import { OverdueBanner } from "./components/OverdueBanner";
-import { TrialBanner } from "./components/TrialBanner";
+import { TrialNoticeProvider } from "./components/TrialNotice";
 
 /**
  * Guard de rotas do painel (Client Component).
@@ -31,9 +31,10 @@ import { TrialBanner } from "./components/TrialBanner";
  *    acessíveis; as demais rotas redirecionam para `/painel/assinatura`.
  *
  * A situação da assinatura é carregada uma única vez pelo
- * <SubscriptionProvider>, que também alimenta o <TrialBanner> e a tela de
- * assinatura. O paywall é *fail-open* (erro de leitura/migração pendente não
- * bloqueia) e ignora super admin, que não é dono de loja.
+ * <SubscriptionProvider>, que também alimenta o aviso de teste/assinatura
+ * (<TrialNoticeProvider>, em modal) e a tela de assinatura. O paywall é
+ * *fail-open* (erro de leitura/migração pendente não bloqueia) e ignora super
+ * admin, que não é dono de loja.
  *
  * Manter o guard aqui (em vez de direto no layout) preserva o segmento na
  * árvore de renderização — padrão recomendado para Instant Navigation — e
@@ -238,14 +239,15 @@ export function PainelGuard({ children }: { children: ReactNode }) {
 }
 
 /**
- * Casca autenticada do painel: sidebar de navegação, banner de trial e a
+ * Casca autenticada do painel: sidebar de navegação, avisos de assinatura e a
  * trava de assinatura sobre o conteúdo da rota.
  *
  * Fluxo:
  *  1. enquanto a assinatura é lida → tela de "Verificando assinatura";
  *  2. assinatura inválida em rota protegida → aviso + `router.replace`
  *     para `/painel/assinatura` (uma vez por rota, sem laço);
- *  3. caso contrário → banner (quando aplicável) + página.
+ *  3. caso contrário → página envolvida pelo <TrialNoticeProvider>, que exibe
+ *     o aviso de teste/assinatura em modal (sem empurrar o conteúdo).
  */
 function PanelFrame({
   currentUser,
@@ -256,7 +258,7 @@ function PanelFrame({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isActive, isLoading, isSchemaPending, error, isSuperAdmin, isOverdue } =
+  const { isActive, isLoading, isSchemaPending, error, isSuperAdmin } =
     useSubscription();
 
   const isBypassRoute = isPaywallBypassRoute(pathname);
@@ -290,12 +292,11 @@ function PanelFrame({
       ) : isRedirecting ? (
         <PaywallNotice />
       ) : (
-        <>
-          {/* Com atraso acima da carência o aviso vermelho já cobre o tema;
-              evita duas faixas concorrentes no topo do painel. */}
-          {!isOverdue && <TrialBanner />}
-          {children}
-        </>
+        /* O aviso de teste grátis vive em modal (auto-aberto uma vez por
+           sessão) para não empurrar o conteúdo no celular. O `isOverdue` é
+           tratado dentro do provider: com atraso acima da carência o
+           <OverdueBanner> vermelho já cobre o tema. */
+        <TrialNoticeProvider>{children}</TrialNoticeProvider>
       )}
     </PanelShell>
   );

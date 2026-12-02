@@ -30,6 +30,12 @@ import { LogoutButton } from "@/app/components/LogoutButton";
  * `localStorage` e sobrevive à navegação/recarregamento; no mobile o drawer é
  * sempre expandido.
  *
+ * Layout interno (topo → rodapé): cabeçalho com a marca e o botão de recolher,
+ * menu com ritmo vertical compacto (`space-y-1` + `py-2` por item) e rodapé
+ * fixo com o cartão do usuário + "Sair". Apenas o menu rola (`min-h-0
+ * flex-1 overflow-y-auto`), com a barra de rolagem nativa oculta — assim
+ * topo e rodapé ficam sempre visíveis, mesmo em janelas baixas.
+ *
  * A navegação por papel é a mesma do <AdminHeader> anterior:
  *  - admin de loja → Pedidos, Dashboard, Clientes, Cupons, Atendente IA,
  *    Cardápio, Integrações, Configurações e Assinatura;
@@ -456,9 +462,15 @@ function SidebarBody({
 
   return (
     <>
+      {/*
+        Topo: marca + botão de recolher no mesmo eixo vertical (ambos com 32px
+        de altura), com padding enxuto e divisor sutil para separar do menu.
+      */}
       <div
-        className={`flex items-center gap-2 ${
-          isCollapsed ? "flex-col px-2 py-4" : "justify-between px-5 py-5"
+        className={`flex shrink-0 items-center border-b border-white/5 ${
+          isCollapsed
+            ? "flex-col gap-2 px-2 py-3"
+            : "justify-between gap-2 px-3 py-3"
         }`}
       >
         <Link
@@ -480,7 +492,7 @@ function SidebarBody({
               height={512}
               preload
               unoptimized
-              className="h-9 w-9"
+              className="h-8 w-8"
             />
           ) : (
             <Image
@@ -537,11 +549,17 @@ function SidebarBody({
         )}
       </div>
 
+      {/*
+        Rolagem do menu: a barra nativa fica oculta (o `overflow-y-auto`
+        continua funcionando em janelas baixas) — sem a faixa grossa de
+        scrollbar sobre o fundo escuro. `min-h-0` garante que só esta área
+        encolha, mantendo topo e rodapé sempre visíveis.
+      */}
       <nav
         aria-label="Navegação do painel"
         onScroll={isCollapsed ? hideTooltip : undefined}
-        className={`flex-1 overflow-y-auto overflow-x-hidden pb-4 ${
-          isCollapsed ? "px-2" : "px-3"
+        className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden pt-2 pb-3 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+          isCollapsed ? "px-2" : "px-2.5"
         }`}
       >
         <ul className="space-y-1">
@@ -570,17 +588,17 @@ function SidebarBody({
                       : undefined
                   }
                   onBlur={isCollapsed ? hideTooltip : undefined}
-                  className={`relative flex items-center rounded-xl text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
-                    isCollapsed ? "justify-center py-2.5" : "gap-3 px-3 py-2.5"
+                  className={`relative flex items-center rounded-lg text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                    isCollapsed ? "justify-center py-2" : "gap-2.5 px-3 py-2"
                   } ${
                     isActive
-                      ? "bg-white/10 text-white"
-                      : "text-slate-400 hover:bg-white/5 hover:text-white"
+                      ? "bg-white/[0.08] text-white"
+                      : "text-slate-400 hover:bg-white/5 hover:text-slate-100"
                   }`}
                 >
                   <span
                     aria-hidden="true"
-                    className={`absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-amber-400 transition-opacity ${
+                    className={`absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-amber-400 transition-opacity ${
                       isActive ? "opacity-100" : "opacity-0"
                     }`}
                   />
@@ -590,7 +608,7 @@ function SidebarBody({
                     o nome acessível do link; no modo compacto ele sai de cena
                     via `sr-only` e o texto visível vira o tooltip.
                   */}
-                  <span className={isCollapsed ? "sr-only" : "truncate"}>
+                  <span className={isCollapsed ? "sr-only" : "truncate leading-tight"}>
                     {item.label}
                   </span>
                 </Link>
@@ -600,12 +618,19 @@ function SidebarBody({
         </ul>
       </nav>
 
+      {/*
+        Rodapé fixo da sidebar: divisor sutil no topo, padding equilibrado e
+        folga extra embaixo (`pb-5`) para o bloco do usuário não encostar na
+        borda da tela.
+      */}
       <div
-        className={`border-t border-white/10 ${isCollapsed ? "p-2" : "p-3"}`}
+        className={`shrink-0 border-t border-white/10 ${
+          isCollapsed ? "px-2 pt-3 pb-4" : "px-2.5 pt-3 pb-5"
+        }`}
       >
         {isCollapsed ? (
           /* Recolhida: avatar centralizado + sair apenas com o ícone. */
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-2.5">
             <span
               aria-hidden="true"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-400/15 text-xs font-bold text-amber-300"
@@ -622,7 +647,7 @@ function SidebarBody({
             <LogoutButton variant="dark" compact />
           </div>
         ) : (
-          <div className="rounded-xl bg-white/[0.04] p-3">
+          <div className="rounded-xl border border-white/5 bg-white/[0.04] p-2.5">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
@@ -631,17 +656,17 @@ function SidebarBody({
                 {initials}
               </span>
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-white">
+                <p className="truncate text-[13px] font-semibold leading-tight text-white">
                   {currentUser.name || "Usuário"}
                 </p>
-                <p className="truncate text-[11px] font-medium text-slate-400">
+                <p className="mt-0.5 truncate text-[11px] font-medium leading-tight text-slate-400">
                   {isSuperAdmin
                     ? "Super Admin"
                     : currentUser.establishment || "Administrador"}
                 </p>
               </div>
             </div>
-            <div className="mt-3">
+            <div className="mt-2.5">
               <LogoutButton variant="dark" />
             </div>
           </div>

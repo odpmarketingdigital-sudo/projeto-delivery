@@ -39,6 +39,77 @@ export function isSubscriptionStatus(
  */
 export const MANUAL_ACTIVATION_DAYS = 30;
 
+/**
+ * Opções de "Ativar plano" no painel do Super Admin
+ * (`/painel/admin/assinantes`).
+ *
+ * Cada opção estende o vencimento em DIAS pela regra de `extendSubscriptionDate`
+ * (a partir do vencimento atual quando ele ainda está no futuro; a partir de
+ * hoje quando a loja está vencida, em teste ou cancelada):
+ *
+ *  - `30 dias` → mensalidade avulsa;
+ *  - `6 meses` → 180 dias (semestre fechado, como no ciclo semestral);
+ *  - `1 ano`   → 365 dias (ciclo anual).
+ *
+ * O `id` reaproveita os nomes dos ciclos de cobrança (BILLING_CYCLES) para o
+ * painel e as rotas falarem a mesma língua; `shortLabel` é o rótulo curto usado
+ * na descrição da opção (`+30 dias`) e `label` o texto longo (`6 meses`).
+ */
+export const MANUAL_PLAN_OPTIONS = [
+  {
+    id: "monthly",
+    label: "30 dias",
+    shortLabel: `+${MANUAL_ACTIVATION_DAYS} dias`,
+    days: MANUAL_ACTIVATION_DAYS,
+  },
+  {
+    id: "semiannual",
+    label: "6 meses",
+    shortLabel: "+180 dias",
+    days: 180,
+  },
+  {
+    id: "annual",
+    label: "1 ano",
+    shortLabel: "+365 dias",
+    days: 365,
+  },
+] as const;
+
+/** Opção de ativação manual (uma das três durações do painel). */
+export type ManualPlanOption = (typeof MANUAL_PLAN_OPTIONS)[number];
+
+/** Identificador da opção (`monthly` | `semiannual` | `annual`). */
+export type ManualPlanId = ManualPlanOption["id"];
+
+/** Teto de segurança de uma ativação manual (10 anos). */
+export const MAX_MANUAL_PLAN_DAYS = 3650;
+
+/**
+ * `true` quando `value` é uma quantidade de dias aceita em uma ativação
+ * manual (inteiro entre 1 e `MAX_MANUAL_PLAN_DAYS`).
+ */
+export function isValidManualPlanDays(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_MANUAL_PLAN_DAYS
+  );
+}
+
+/**
+ * Rótulo legível de uma ativação por `days`.
+ *
+ * Durações do painel viram o texto da opção (`30 dias`, `6 meses`, `1 ano`);
+ * qualquer outro valor cai em `"N dias"` (usado nas mensagens da API).
+ */
+export function manualPlanLabel(days: number): string {
+  const option = MANUAL_PLAN_OPTIONS.find((item) => item.days === days);
+  if (option) return option.label;
+  return `${days} ${days === 1 ? "dia" : "dias"}`;
+}
+
 /** Dias do atalho "+15 dias de trial" usado na tela de assinantes. */
 export const TRIAL_EXTENSION_DAYS = 15;
 

@@ -442,7 +442,7 @@ export function PainelAdminIa() {
     <div className="flex flex-1 flex-col">
       <AdminHeader isSuperAdmin={isSuperAdmin} />
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 p-4 sm:p-6 lg:p-8">
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 overflow-x-hidden p-4 sm:p-6 lg:p-8">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Atendente IA da plataforma

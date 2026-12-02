@@ -571,25 +571,27 @@ export function PainelPedidos() {
     <div className="flex flex-1 flex-col">
       <AdminHeader establishmentId={selectedId} isSuperAdmin={isSuperAdmin} />
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 p-4 sm:p-6 lg:p-8">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-              Pedidos em tempo real
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-3 overflow-x-hidden p-4 sm:gap-5 sm:p-6 lg:p-8">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 sm:text-lg">
+              <span className="truncate">Pedidos em tempo real</span>
               {pendingCount > 0 && (
-                <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-950">
+                <span className="shrink-0 rounded-full bg-yellow-400 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-950">
                   {pendingCount} novo{pendingCount > 1 ? "s" : ""}
                 </span>
               )}
             </h2>
-            <p className="text-sm text-slate-600">
+            {/* Explicação longa: só no desktop, para o celular priorizar os
+                pedidos (a primeira etapa começa logo abaixo do título). */}
+            <p className="mt-1 hidden text-sm text-slate-600 sm:block">
               Pedidos de {formatDateBR(selectedDate)} · alterne entre Kanban e
               Lista e abra os detalhes para gerenciar o pedido. No Kanban,
               arraste os cards entre as colunas — no celular, use “Próxima
               etapa” ou o seletor de status no modal.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end sm:gap-2">
             <OrderSoundControl
               isEnabled={isSoundEnabled}
               isMuted={isSoundMuted}
@@ -597,10 +599,10 @@ export function PainelPedidos() {
               onEnable={enableSound}
               onToggleMute={toggleMuted}
             />
-            <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
+            <div className="flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white pl-2 pr-1">
               <label
                 htmlFor="orders-date"
-                className="text-xs font-semibold uppercase tracking-wider text-slate-500"
+                className="sr-only sm:not-sr-only sm:text-[11px] sm:font-semibold sm:uppercase sm:tracking-wider sm:text-slate-500"
               >
                 Data
               </label>
@@ -611,12 +613,12 @@ export function PainelPedidos() {
                 onChange={(e) =>
                   setSelectedDate(e.target.value || todayDateValue())
                 }
-                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 outline-none [color-scheme:light] focus:border-amber-500"
+                className="h-7 rounded-md border border-slate-300 bg-white px-1.5 text-xs text-slate-900 outline-none [color-scheme:light] focus:border-amber-500 sm:text-sm"
               />
               <button
                 type="button"
                 onClick={() => setSelectedDate(todayDateValue())}
-                className="rounded-md px-2 py-1 text-xs font-bold text-amber-600 transition hover:bg-amber-50"
+                className="h-7 rounded-md px-2 text-[11px] font-bold text-amber-600 transition hover:bg-amber-50 sm:text-xs"
               >
                 Hoje
               </button>
@@ -624,13 +626,13 @@ export function PainelPedidos() {
             <div
               role="group"
               aria-label="Visualização dos pedidos"
-              className="inline-flex overflow-hidden rounded-lg border border-slate-300"
+              className="inline-flex h-9 overflow-hidden rounded-lg border border-slate-300"
             >
               <button
                 type="button"
                 onClick={() => setView("kanban")}
                 aria-pressed={view === "kanban"}
-                className={`px-3 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center px-2.5 text-xs font-bold transition sm:px-3 ${
                   view === "kanban"
                     ? "bg-yellow-400 text-slate-950"
                     : "text-slate-700 hover:bg-slate-100"
@@ -642,7 +644,7 @@ export function PainelPedidos() {
                 type="button"
                 onClick={() => setView("lista")}
                 aria-pressed={view === "lista"}
-                className={`px-3 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center px-2.5 text-xs font-bold transition sm:px-3 ${
                   view === "lista"
                     ? "bg-yellow-400 text-slate-950"
                     : "text-slate-700 hover:bg-slate-100"
@@ -656,7 +658,7 @@ export function PainelPedidos() {
                 aria-label="Estabelecimento"
                 value={selectedId ?? ""}
                 onChange={(e) => select(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                className="h-9 max-w-[11rem] rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 sm:max-w-none sm:px-3 sm:text-sm"
               >
                 {establishments.map((e) => (
                   <option key={e.id} value={e.id}>
@@ -671,7 +673,7 @@ export function PainelPedidos() {
                 selectedId && fetchOrders(selectedId, selectedDate)
               }
               disabled={!selectedId || isLoading}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:border-amber-300 hover:text-slate-900 disabled:opacity-50"
+              className="h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 transition hover:border-amber-300 hover:text-slate-900 disabled:opacity-50 sm:text-sm"
             >
               {isLoading ? "Atualizando…" : "Atualizar"}
             </button>
@@ -692,7 +694,7 @@ export function PainelPedidos() {
           <p className="text-sm text-slate-600">Carregando pedidos…</p>
         )}
 
-        <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-2 xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2 xl:grid-cols-5">
           {view === "kanban" ? (
             COLUMNS.map((col) => (
               <KanbanColumn

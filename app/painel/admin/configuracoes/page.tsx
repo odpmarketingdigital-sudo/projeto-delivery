@@ -133,7 +133,7 @@ export default function AdminConfiguracoesPage() {
     <div className="flex flex-1 flex-col text-slate-900">
       <AdminHeader establishmentId={null} isSuperAdmin={isSuperAdmin} />
 
-      <main className="px-4 py-8 sm:px-6 lg:px-10">
+      <main className="overflow-x-hidden px-4 py-8 sm:px-6 lg:px-10">
         <div className="mx-auto max-w-4xl">
           <header className="mb-8">
             <nav className="mb-3 flex flex-wrap items-center gap-3 text-sm font-semibold">
