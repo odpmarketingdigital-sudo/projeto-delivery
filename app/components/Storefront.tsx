@@ -5,10 +5,10 @@ import type {
   MenuAddon,
   MenuAddonGroup,
   Product,
-  ProductOptionGroup,
   StorefrontMenu,
 } from "@/lib/types";
 import { sortByOrder } from "@/lib/menuOrder";
+import { buildMenuOptionGroups } from "@/lib/optionGroups";
 import { isHalfHalfCompanion } from "@/lib/halfHalf";
 import { describeNextOpening, getCurrentClosingTime, isStoreOpen } from "@/lib/openingHours";
 import { ProductCard } from "@/app/components/ProductCard";
@@ -35,97 +35,7 @@ const slugify = (value: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")}`;
 
-/**
- * Monta os grupos de opções do modal a partir dos grupos de opcionais
- * (`addon_groups`) e dos adicionais (`addons`) cadastrados no painel.
- *
- * - Cada grupo ATIVO do produto vira um `ProductOptionGroup` com a sua regra
- *   de seleção (obrigatório, mínimo e máximo).
- * - Opcionais avulsos (sem grupo) ou cujo grupo foi excluído caem num grupo
- *   "Adicionais" opcional de múltipla escolha (compatibilidade/legado).
- * - Itens de grupos INATIVOS são ocultados.
- * - Grupos sem nenhuma opção não são exibidos (não dá para exigir escolha
- *   impossível).
- *
- * Retorna `[]` quando o produto não tem opcionais — nesse caso o modal exibe
- * apenas observações e a quantidade.
- */
-function buildOptionGroups(
-  productId: string,
-  groups: MenuAddonGroup[],
-  addons: MenuAddon[]
-): ProductOptionGroup[] {
-  const productAddons = addons.filter(
-    (a) => a.product_id === productId && a.is_active
-  );
-
-  // Todos os grupos do produto (para saber se um item está num grupo inativo).
-  const allGroupsById = new Map(
-    groups.filter((g) => g.product_id === productId).map((g) => [g.id, g])
-  );
-
-  const activeGroups = sortByOrder(
-    groups.filter((g) => g.product_id === productId && g.is_active)
-  );
-
-  const result: ProductOptionGroup[] = [];
-
-  for (const group of activeGroups) {
-    const options = sortByOrder(
-      productAddons.filter((a) => a.group_id === group.id)
-    );
-
-    if (options.length === 0) continue;
-
-    const maxSelect = Math.max(1, Math.floor(Number(group.max_selectors)) || 1);
-    const rawMin = Math.max(0, Math.floor(Number(group.min_selectors)) || 0);
-    const minSelect = group.is_required ? Math.max(1, rawMin) : rawMin;
-
-    result.push({
-      id: group.id,
-      title: group.name,
-      description: group.description || undefined,
-      required: group.is_required || minSelect > 0,
-      // Nunca exige mais seleções do que o grupo oferece (evita bloquear o
-      // produto quando `min_selectors` > nº de opções cadastradas).
-      minSelect: Math.min(minSelect, maxSelect, options.length),
-      maxSelect,
-      options: options.map((a) => ({
-        id: a.id,
-        name: a.name,
-        price: a.price,
-      })),
-    });
-  }
-
-  // Avulsos: sem grupo, com grupo inexistente (excluído). Itens de grupos
-  // inativos ficam ocultos.
-  const ungrouped = sortByOrder(
-    productAddons.filter((a) => {
-      if (a.group_id && allGroupsById.has(a.group_id)) return false;
-      return true;
-    })
-  );
-
-  if (ungrouped.length > 0) {
-    result.push({
-      id: `${productId}-optional`,
-      title: "Adicionais",
-      required: false,
-      minSelect: 0,
-      maxSelect: ungrouped.length,
-      options: ungrouped.map((a) => ({
-        id: a.id,
-        name: a.name,
-        price: a.price,
-      })),
-    });
-  }
-
-  return result;
-}
-
-
+/** Ordem alfabética/estável das categorias do cardápio. */
 /**
  * Vitrine pública do cardápio (Client Component).
  *
@@ -302,7 +212,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
         item.category_name ||
         (item.category_id ? categoryName.get(item.category_id) : null) ||
         "Outros";
-      const groups = buildOptionGroups(
+      const groups = buildMenuOptionGroups(
         item.id,
         groupsByProduct.get(item.id) ?? [],
         addonsByProduct.get(item.id) ?? []

@@ -9,8 +9,10 @@ import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
 import type { OrderStatus, PanelOrder } from "@/lib/types";
 import { normalizeOrderStatus } from "@/lib/types";
 import {
-  orderDeliveryType,
-  orderStatusLabel,
+  orderChannelMeta,
+  orderServiceChannel,
+  orderStatusLabelForChannel,
+  type OrderServiceChannel,
 } from "@/lib/orderStatus";
 import {
   estimatedDeliveryAtFromNow,
@@ -35,10 +37,28 @@ const COLUMNS: {
     status: "entrega",
     title: "Saiu para Entrega",
     // Retirada no balcão usa a mesma etapa, mas com outro nome para o cliente.
-    note: "Retirada: pronto para buscar",
+    // Mesa não passa por aqui pela ação "Próxima etapa" (conclui direto).
+    note: "Retirada: pronto para buscar · Mesa: conclui direto",
   },
   { status: "finalizado", title: "Concluídos / Entregues" },
   { status: "cancelado", title: "Cancelados" },
+];
+
+/**
+ * Opções do filtro por origem (canal de atendimento).
+ *
+ * Delivery e Retirada chegam pelo checkout público; Mesa e Balcão são lançados
+ * pelo painel (`/painel/mesas` → POST /api/tables/orders).
+ */
+const CHANNEL_FILTER_OPTIONS: Array<{
+  value: OrderServiceChannel | "all";
+  label: string;
+}> = [
+  { value: "all", label: "Todas" },
+  { value: "delivery", label: "Delivery" },
+  { value: "pickup", label: "Retirada" },
+  { value: "table", label: "Mesa" },
+  { value: "counter", label: "Balcão" },
 ];
 
 /** Normaliza linha crua do GET /api/orders para PanelOrder (tolerante). */
@@ -92,6 +112,12 @@ function toPanelOrder(raw: unknown): PanelOrder | null {
     notes: typeof r.notes === "string" ? r.notes : null,
     delivery_type:
       typeof r.delivery_type === "string" ? r.delivery_type : null,
+    // Canal de atendimento (migração 20261202000001). Nulo em pedidos antigos:
+    // `orderServiceChannel()` deriva da modalidade/endereço.
+    service_channel:
+      typeof r.service_channel === "string" ? r.service_channel : null,
+    table_id: typeof r.table_id === "string" ? r.table_id : null,
+    table_label: typeof r.table_label === "string" ? r.table_label : null,
     status,
     cancellation_reason:
       typeof r.cancellation_reason === "string" ? r.cancellation_reason : null,
@@ -155,6 +181,11 @@ export function PainelPedidos() {
   // Visualização: Kanban (fluxo) ou Lista (tabela). Ambas usam os MESMOS
   // pedidos filtrados pela data selecionada.
   const [view, setView] = useState<"kanban" | "lista">("kanban");
+  // Filtro por origem do pedido (canal de atendimento). `all` mostra tudo —
+  // inclusive pedidos antigos, cujo canal é derivado de `delivery_type`.
+  const [channelFilter, setChannelFilter] = useState<
+    OrderServiceChannel | "all"
+  >("all");
   const supabase = useRef(createClient());
   // Sequência das requisições: descarta respostas fora de ordem quando o
   // usuário troca de data/loja rapidamente (só a última atualiza a tela).
@@ -356,25 +387,30 @@ export function PainelPedidos() {
           setOrders((cur) => cur.map((o) => (o.id === orderId ? saved : o)));
         }
 
-        // Rótulo adaptado à modalidade (retirada = "Pronto para buscar").
-        const deliveryKind = previous
-          ? orderDeliveryType(previous)
-          : "entrega";
-        let feedbackMessage = `Pedido atualizado para ${orderStatusLabel(
+        // Rótulo adaptado ao canal (retirada = "Pronto para buscar", mesa =
+        // "Servido", balcão = "Pronto no balcão").
+        const channel = previous ? orderServiceChannel(previous) : "delivery";
+        let feedbackMessage = `Pedido atualizado para ${orderStatusLabelForChannel(
           status,
-          deliveryKind
+          channel
         )}.`;
         if (estimate) {
-          feedbackMessage = `Previsão de ${
-            deliveryKind === "retirada" ? "retirada" : "entrega"
-          } atualizada para ${formatEstimatedDeliveryWindowLabel(estimate)}.`;
+          const estimateKind =
+            channel === "delivery"
+              ? "entrega"
+              : channel === "table"
+                ? "atendimento"
+                : "retirada";
+          feedbackMessage = `Previsão de ${estimateKind} atualizada para ${formatEstimatedDeliveryWindowLabel(
+            estimate
+          )}.`;
         }
         if (status === "cancelado") {
           feedbackMessage = "Pedido cancelado e motivo registrado.";
         } else if (previous?.status === "cancelado") {
-          feedbackMessage = `Pedido reativado como ${orderStatusLabel(
+          feedbackMessage = `Pedido reativado como ${orderStatusLabelForChannel(
             status,
-            deliveryKind
+            channel
           )}.`;
         }
         setFeedback(feedbackMessage);
@@ -474,7 +510,9 @@ export function PainelPedidos() {
 
   /**
    * Ação rápida do card: avança o pedido para a próxima etapa usando a mesma
-   * rota `PUT /api/orders` do modal. `updateStatus` já reverte o estado
+   * rota `PUT /api/orders` do modal. O destino já vem calculado pelo card
+   * (`nextOrderStatusForOrder`), então pedidos de mesa pulam a etapa de entrega
+   * e vão direto para "Concluídos / Entregues". `updateStatus` reverte o estado
    * otimista e publica a mensagem de erro no topo do painel.
    *
    * `pendente → preparando` é o aceite do pedido: passa por `acceptOrder`
@@ -538,15 +576,42 @@ export function PainelPedidos() {
     [orders, busyIds, updateStatus, acceptOrder]
   );
 
+  /**
+   * Contagem por origem (badge dos filtros) e lista efetivamente exibida.
+   *
+   * O filtro é aplicado apenas na renderização: os pedidos continuam sendo
+   * buscados por inteiro (data + loja), então trocar de origem não dispara nova
+   * requisição e o Kanban/Lista nunca ficam defasados do alerta sonoro.
+   */
+  const channelCounts = useMemo(() => {
+    const counts: Record<OrderServiceChannel | "all", number> = {
+      all: orders.length,
+      delivery: 0,
+      pickup: 0,
+      table: 0,
+      counter: 0,
+    };
+    for (const order of orders) counts[orderServiceChannel(order)] += 1;
+    return counts;
+  }, [orders]);
+
+  const visibleOrders = useMemo(
+    () =>
+      channelFilter === "all"
+        ? orders
+        : orders.filter((order) => orderServiceChannel(order) === channelFilter),
+    [orders, channelFilter]
+  );
+
   const grouped = useMemo(() => {
     const g = {} as Record<OrderStatus, PanelOrder[]>;
     for (const c of COLUMNS) g[c.status] = [];
-    for (const o of orders) {
+    for (const o of visibleOrders) {
       const key = normalizeOrderStatus(o.status) ?? "pendente";
       g[key].push(o);
     }
     return g;
-  }, [orders]);
+  }, [visibleOrders]);
 
   const shortNumbers = useMemo(() => {
     const sorted = [...orders].sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -680,6 +745,52 @@ export function PainelPedidos() {
           </div>
         </div>
 
+        {/*
+          Filtro por origem (canal de atendimento). Os ícones/rótulos vêm de
+          `orderChannelMeta`, a mesma fonte do badge de origem dos cards, então
+          filtro e card nunca divergem. Overflow horizontal no celular para não
+          empurrar o Kanban para baixo.
+        */}
+        <div
+          role="group"
+          aria-label="Filtrar pedidos por origem"
+          className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {CHANNEL_FILTER_OPTIONS.map((option) => {
+            const isActive = channelFilter === option.value;
+            const meta =
+              option.value === "all"
+                ? null
+                : orderChannelMeta({ service_channel: option.value });
+            const count = channelCounts[option.value];
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => setChannelFilter(option.value)}
+                aria-pressed={isActive}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                  isActive
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                }`}
+              >
+                {meta && <span aria-hidden="true">{meta.icon}</span>}
+                {option.label}
+                <span
+                  className={`rounded-full px-1.5 text-[10px] font-bold tabular-nums ${
+                    isActive
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         {feedback && (
           <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
             {feedback}
@@ -692,6 +803,18 @@ export function PainelPedidos() {
         )}
         {(isLoadingEst || (isLoading && orders.length === 0)) && (
           <p className="text-sm text-slate-600">Carregando pedidos…</p>
+        )}
+        {!isLoading && orders.length > 0 && visibleOrders.length === 0 && (
+          <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">
+            Nenhum pedido dessa origem em {formatDateBR(selectedDate)}.{" "}
+            <button
+              type="button"
+              onClick={() => setChannelFilter("all")}
+              className="font-semibold text-amber-600 underline-offset-2 hover:underline"
+            >
+              Ver todas as origens
+            </button>
+          </p>
         )}
 
         <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2 xl:grid-cols-5">
@@ -721,7 +844,7 @@ export function PainelPedidos() {
           ) : (
             <div className="lg:col-span-2 xl:col-span-5">
               <OrdersTable
-                orders={orders}
+                orders={visibleOrders}
                 shortNumbers={shortNumbers}
                 busyIds={busyIds}
                 onAcceptOrder={handleAcceptOrder}

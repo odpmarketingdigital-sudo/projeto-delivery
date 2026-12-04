@@ -2,6 +2,13 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { hasEstablishmentForUser } from "@/lib/supabase/establishments";
+import {
+  WAITER_MODE_COOKIE,
+  WAITER_HOME_PATH,
+  isWaiterAllowedApiRequest,
+  isWaiterAllowedPanelPath,
+  isWaiterModeActive,
+} from "@/lib/waiterMode";
 
 /**
  * Renova a sessão do Supabase a cada requisição e protege as rotas do
@@ -300,6 +307,46 @@ export async function updateSession(request: NextRequest) {
   // Sessão válida, mas e-mail ainda não confirmado: fora do painel.
   if (isPainelRoute && user && !isEmailConfirmed) {
     return redirectToConfirmEmail(request, user.email, redirectResponse);
+  }
+
+  /**
+   * MODO GARÇOM (`lib/waiterMode.ts`).
+   *
+   * O cookie httpOnly que marca a sessão restrita só é escrito por
+   * `POST /api/waiter/session`, então aqui ele é a fonte da verdade:
+   *
+   *  - qualquer rota do painel fora do salão (`/painel/mesas` e o próprio
+   *    `/painel/garcom`) volta para as mesas com 307;
+   *  - escritas de API fora de `/api/tables*` e `/api/waiter*` respondem 403
+   *    (cardápio, configurações, assinatura e dados da loja ficam travados).
+   *
+   * A checagem precisa acontecer no servidor: a navegação client-side não passa
+   * pelo middleware de novo. O <PainelGuard> repete a regra apenas para evitar
+   * que a tela restrita pisque antes do redirect.
+   */
+  const isWaiterMode =
+    Boolean(user) &&
+    isWaiterModeActive(request.cookies.get(WAITER_MODE_COOKIE)?.value);
+
+  if (isWaiterMode) {
+    if (isPainelRoute && !isWaiterAllowedPanelPath(pathname)) {
+      return redirectToPath(request, WAITER_HOME_PATH, redirectResponse);
+    }
+
+    if (
+      pathname.startsWith("/api") &&
+      !isWaiterAllowedApiRequest(pathname, request.method)
+    ) {
+      return withSessionCookies(
+        NextResponse.json(
+          {
+            error:
+              "Modo garçom ativo: esta ação está liberada apenas no salão. Peça ao responsável para sair do modo garçom em /painel/garcom.",
+          },
+          { status: 403 }
+        )
+      );
+    }
   }
 
   // Usuário já autenticado não precisa ver login/cadastro: a decisão final

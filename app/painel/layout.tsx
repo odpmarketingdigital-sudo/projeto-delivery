@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { connection } from "next/server";
+import { cookies } from "next/headers";
 import { ensurePainelStore } from "@/lib/supabase/painelStoreGuard";
+import { WAITER_MODE_COOKIE, isWaiterModeActive } from "@/lib/waiterMode";
 import { OrderSoundProvider } from "./components/OrderSoundProvider";
 import { PainelGuard } from "./PainelGuard";
 
@@ -33,6 +35,11 @@ import { PainelGuard } from "./PainelGuard";
  * Cache Components rejeita com "encountered the unstable value `Date.now()`
  * while prerendering". Com o acesso dinâmico primeiro, tudo roda em tempo de
  * requisição e a checagem de expiração do token é legítima.
+ *
+ * O cookie do **modo garçom** (`lib/waiterMode.ts`) é lido aqui — ele é
+ * httpOnly, então só o servidor sabe se o aparelho está restrito ao salão. O
+ * valor desce como prop para o <PainelGuard>, que reduz o menu e desvia rotas
+ * fora de `/painel/mesas` (o middleware já responde 307 no servidor).
  */
 export const instant = false;
 
@@ -45,9 +52,14 @@ export default async function PainelLayout({
 
   await ensurePainelStore();
 
+  const cookieStore = await cookies();
+  const isWaiterMode = isWaiterModeActive(
+    cookieStore.get(WAITER_MODE_COOKIE)?.value
+  );
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <PainelGuard>
+      <PainelGuard isWaiterMode={isWaiterMode}>
         <OrderSoundProvider>{children}</OrderSoundProvider>
       </PainelGuard>
     </div>

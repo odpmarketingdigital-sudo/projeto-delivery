@@ -14,12 +14,12 @@ import { createPortal } from "react-dom";
 import type { OrderStatus, PanelOrder } from "@/lib/types";
 import {
   canCancelOrder,
-  nextOrderStatus,
+  nextOrderStatusForOrder,
   ORDER_STATUS_META,
   ORDER_STATUS_OPTIONS,
-  orderDeliveryType,
-  orderDeliveryTypeLabel,
-  orderStatusLabel,
+  orderChannelMeta,
+  orderStatusLabelForChannel,
+  orderStatusLabelForOrder,
   previousOrderStatus,
 } from "@/lib/orderStatus";
 import {
@@ -76,14 +76,23 @@ function formatDateTime(iso: string): string {
 }
 
 /**
- * Modalidade do pedido ("Entrega" | "Retirada").
+ * Origem do pedido exibida no modal e no cupom: "Delivery" | "Retirada" |
+ * "Mesa 01" | "Balcão".
  *
- * A regra vive em `lib/orderStatus` (`orderDeliveryType`), compartilhada com o
- * card, a tabela e as notificações: usa `orders.delivery_type` quando gravado
- * e cai na presença de endereço para pedidos antigos.
+ * A regra vive em `lib/orderStatus` (`orderChannelMeta`), compartilhada com o
+ * card e a tabela: usa `orders.service_channel` quando gravado e deriva da
+ * modalidade/endereço para pedidos antigos.
  */
-function deliveryTypeLabel(order: PanelOrder): "Entrega" | "Retirada" {
-  return orderDeliveryTypeLabel(orderDeliveryType(order));
+function originLabel(order: PanelOrder): string {
+  return orderChannelMeta(order).originLabel;
+}
+
+/** Texto exibido quando o pedido não tem endereço de entrega. */
+function noAddressHint(order: PanelOrder): string {
+  const channel = orderChannelMeta(order).channel;
+  if (channel === "table") return "Consumo no local — pedido lançado na mesa.";
+  if (channel === "counter") return "Pedido no balcão, sem endereço de entrega.";
+  return "Retirada no balcão do estabelecimento.";
 }
 
 function addressText(order: PanelOrder): string {
@@ -136,11 +145,8 @@ function ThermalReceipt({
       order.card_type
     ) || "—";
   const address = addressText(order);
-  const deliveryType = deliveryTypeLabel(order);
-  const receiptStatusLabel = orderStatusLabel(
-    order.status,
-    orderDeliveryType(order)
-  );
+  const deliveryType = originLabel(order);
+  const receiptStatusLabel = orderStatusLabelForOrder(order);
 
   return (
     <div className="text-black">
@@ -334,19 +340,22 @@ export function OrderDetailsModal({
   onAcceptOrder,
 }: OrderDetailsModalProps) {
   const meta = ORDER_STATUS_META[order.status];
-  const deliveryKind = orderDeliveryType(order);
-  // Rótulos adaptados à modalidade: retirada usa "Pronto para buscar" na etapa
-  // final em vez de "Saiu para Entrega".
-  const statusLabel = orderStatusLabel(order.status, deliveryKind);
+  const channelMeta = orderChannelMeta(order);
+  const isDeliveryChannel = channelMeta.channel === "delivery";
+  // Rótulos adaptados ao canal: mesa usa "Pronto para servir" e balcão
+  // "Pronto para retirar" na etapa final em vez de "Saiu para Entrega".
+  const statusLabel = orderStatusLabelForOrder(order);
   const statusLabelFor = (status: OrderStatus) =>
-    orderStatusLabel(status, deliveryKind);
+    orderStatusLabelForChannel(status, channelMeta.channel);
   const previousStatus = previousOrderStatus(order.status);
-  const nextStatus = nextOrderStatus(order.status);
+  // Etapa de avanço calculada pelo canal: pedido de mesa vai do preparo
+  // direto para "Concluídos / Entregues" (pula a etapa de entrega).
+  const nextStatus = nextOrderStatusForOrder(order);
   const isPending = order.status === "pendente";
   const isCancelled = order.status === "cancelado";
   const canCancel = canCancelOrder(order.status);
   const discount = orderDiscount(order);
-  const deliveryType = deliveryTypeLabel(order);
+  const deliveryType = originLabel(order);
   const address = addressText(order);
   const payment =
     paymentMethodLabel(
@@ -679,9 +688,7 @@ export function OrderDetailsModal({
                     )}
                   </SectionCard>
 
-                  <SectionCard
-                    title={deliveryType === "Retirada" ? "Retirada" : "Entrega"}
-                  >
+                  <SectionCard title={channelMeta.label === "Mesa" ? "Mesa" : "Origem do pedido"}>
                     <span className="inline-flex rounded-full bg-slate-200 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-800">
                       {deliveryType}
                     </span>
@@ -691,7 +698,7 @@ export function OrderDetailsModal({
                       </p>
                     ) : (
                       <p className="mt-3 text-sm leading-relaxed text-slate-500">
-                        Retirada no balcão do estabelecimento.
+                        {noAddressHint(order)}
                       </p>
                     )}
                   </SectionCard>
@@ -767,14 +774,16 @@ export function OrderDetailsModal({
                     </div>
                     <div className="flex items-center justify-between gap-3 text-slate-600">
                       <dt>
-                        {deliveryType === "Retirada"
-                          ? "Retirada no balcão"
-                          : "Taxa de entrega"}
+                        {isDeliveryChannel
+                          ? "Taxa de entrega"
+                          : channelMeta.channel === "table"
+                            ? "Consumo na mesa"
+                            : "Retirada no balcão"}
                       </dt>
                       <dd className="tabular-nums">
-                        {deliveryType === "Retirada"
-                          ? "Sem taxa"
-                          : formatBRL(order.delivery_fee)}
+                        {isDeliveryChannel
+                          ? formatBRL(order.delivery_fee)
+                          : "Sem taxa"}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-3 text-slate-600">
@@ -918,9 +927,11 @@ export function OrderDetailsModal({
                 {!isCancelled && (
                   <SectionCard
                     title={
-                      deliveryType === "Retirada"
-                        ? "Previsão de retirada"
-                        : "Previsão de entrega"
+                      isDeliveryChannel
+                        ? "Previsão de entrega"
+                        : channelMeta.channel === "table"
+                          ? "Previsão de atendimento"
+                          : "Previsão de retirada"
                     }
                     tone="warning"
                     description="Ao escolher uma janela, a previsão e o horário previsto são recalculados a partir de agora."

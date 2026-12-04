@@ -93,6 +93,7 @@ import {
   normalizePixKey,
   type PixKeyType,
 } from "@/lib/pix/brcode";
+import { WaiterModeCard } from "./WaiterModeCard";
 
 const STORAGE_BUCKET = "products";
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -2935,6 +2936,11 @@ export default function ConfiguracoesIdentidade() {
             </button>
           </div>
         </section>
+
+        {/* Modo garçom — PIN que restringe o aparelho do salão (migração
+            20261203000001). O cadastro é do dono; a entrada no modo acontece
+            em /painel/garcom. */}
+        <WaiterModeCard establishmentId={selectedId} />
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {VISUAL_FIELDS.map((field) => {

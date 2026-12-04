@@ -7,6 +7,10 @@ import { useAuth, type AuthUser } from "@/context/AuthContext";
 import { LogoutButton } from "@/app/components/LogoutButton";
 import { isPaywallBypassRoute } from "@/lib/subscriptions";
 import {
+  WAITER_HOME_PATH,
+  isWaiterAllowedPanelPath,
+} from "@/lib/waiterMode";
+import {
   SubscriptionProvider,
   useSubscription,
 } from "./components/SubscriptionProvider";
@@ -36,11 +40,25 @@ import { TrialNoticeProvider } from "./components/TrialNotice";
  * *fail-open* (erro de leitura/migração pendente não bloqueia) e ignora super
  * admin, que não é dono de loja.
  *
+ * **Modo garçom** (`isWaiterMode`, lido do cookie httpOnly no layout do
+ * servidor): o painel fica restrito ao salão. Rotas fora de `/painel/mesas` e
+ * de `/painel/garcom` voltam para as mesas, o paywall não se aplica (o garçom
+ * não resolve assinatura) e o menu lateral é reduzido pelo <PanelShell>. O
+ * middleware repete a trava no servidor — aqui é só para não piscar a tela
+ * restrita na navegação client-side.
+ *
  * Manter o guard aqui (em vez de direto no layout) preserva o segmento na
  * árvore de renderização — padrão recomendado para Instant Navigation — e
  * evita laços infinitos de redirecionamento.
  */
-export function PainelGuard({ children }: { children: ReactNode }) {
+export function PainelGuard({
+  children,
+  isWaiterMode = false,
+}: {
+  children: ReactNode;
+  /** Aparelho em modo garçom (cookie lido no layout do servidor). */
+  isWaiterMode?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const { currentUser, isAuthenticated, isLoading } = useAuth();
@@ -51,6 +69,9 @@ export function PainelGuard({ children }: { children: ReactNode }) {
   const isStoreRoot = pathname === "/painel";
   // Conta criada, mas com o e-mail ainda pendente de confirmação.
   const isEmailUnconfirmed = currentUser?.emailConfirmed === false;
+  // Rota fora do salão com o aparelho no modo garçom.
+  const isWaiterBlockedPath =
+    isWaiterMode && !isWaiterAllowedPanelPath(pathname ?? "");
 
   // Redireciona no máximo uma vez por montagem (evita laços infinitos).
   const hasRedirectedRef = useRef(false);
@@ -79,6 +100,15 @@ export function PainelGuard({ children }: { children: ReactNode }) {
      * renderização abaixo, com saída manual (o middleware decide o acesso).
      */
     if (!isAuthenticated) return;
+
+    // Modo garçom: o aparelho só opera o salão. O middleware já devolve 307 no
+    // servidor quando a rota chega por navegação completa; aqui o desvio é
+    // client-side, para não renderizar cardápio/configurações nem por um frame.
+    if (isWaiterBlockedPath) {
+      // Destino (`/painel/mesas`) não é bloqueado, então não há risco de laço.
+      router.replace(WAITER_HOME_PATH);
+      return;
+    }
 
     // E-mail pendente de confirmação: o painel não abre até o clique no link
     // enviado pelo Supabase. O middleware já barra no servidor; esta checagem
@@ -118,6 +148,7 @@ export function PainelGuard({ children }: { children: ReactNode }) {
     isAdminRoute,
     isStoreRoot,
     isEmailUnconfirmed,
+    isWaiterBlockedPath,
     pathname,
     currentUser,
     router,
@@ -193,7 +224,32 @@ export function PainelGuard({ children }: { children: ReactNode }) {
     );
   }
 
-  // 3) Rota de admin sem permissão: bloqueia render até o redirecionamento.
+  // 3) Modo garçom em rota fora do salão: espera o redirecionamento acima.
+  if (isWaiterBlockedPath) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center">
+          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-2xl text-amber-600">
+            🍽️
+          </span>
+          <h1 className="mt-4 text-lg font-bold text-slate-900">
+            Modo garçom ativo
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Este aparelho está restrito ao salão. Abrindo as mesas...
+          </p>
+          <Link
+            href={WAITER_HOME_PATH}
+            className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-yellow-300"
+          >
+            Ir para as mesas
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // 4) Rota de admin sem permissão: bloqueia render até o redirecionamento.
   if (isAdminRoute && currentUser.role !== "super_admin") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
@@ -233,7 +289,9 @@ export function PainelGuard({ children }: { children: ReactNode }) {
   //    das verificações de sessão/role).
   return (
     <SubscriptionProvider>
-      <PanelFrame currentUser={currentUser}>{children}</PanelFrame>
+      <PanelFrame currentUser={currentUser} isWaiterMode={isWaiterMode}>
+        {children}
+      </PanelFrame>
     </SubscriptionProvider>
   );
 }
@@ -248,12 +306,17 @@ export function PainelGuard({ children }: { children: ReactNode }) {
  *     para `/painel/assinatura` (uma vez por rota, sem laço);
  *  3. caso contrário → página envolvida pelo <TrialNoticeProvider>, que exibe
  *     o aviso de teste/assinatura em modal (sem empurrar o conteúdo).
+ *
+ * No **modo garçom** o paywall e o aviso de teste são ignorados: o garçom não
+ * tem como resolver a assinatura da loja e o aparelho só opera o salão.
  */
 function PanelFrame({
   currentUser,
+  isWaiterMode,
   children,
 }: {
   currentUser: AuthUser;
+  isWaiterMode: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
@@ -266,7 +329,7 @@ function PanelFrame({
   // pendente liberam o acesso (fail-open).
   const isBlocked =
     !isSuperAdmin && !isLoading && !isSchemaPending && !error && !isActive;
-  const isRedirecting = isBlocked && !isBypassRoute;
+  const isRedirecting = isBlocked && !isBypassRoute && !isWaiterMode;
 
   // Redireciona uma única vez por rota bloqueada (evita laço de navegação).
   const lastBlockedPathRef = useRef<string | null>(null);
@@ -282,9 +345,16 @@ function PanelFrame({
   }, [isRedirecting, pathname, router]);
 
   return (
-    <PanelShell currentUser={currentUser} isSuperAdmin={isSuperAdmin}>
-      <OverdueBanner />
-      {isLoading ? (
+    <PanelShell
+      currentUser={currentUser}
+      isSuperAdmin={isSuperAdmin}
+      isWaiterMode={isWaiterMode}
+    >
+      {!isWaiterMode && <OverdueBanner />}
+      {isWaiterMode ? (
+        /* Modo garçom: nada de paywall/aviso de teste no aparelho do salão. */
+        children
+      ) : isLoading ? (
         <PanelStatusScreen
           title="Verificando assinatura..."
           description="Aguarde enquanto conferimos a situação da sua loja."

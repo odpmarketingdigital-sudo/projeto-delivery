@@ -15,6 +15,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { AuthUser } from "@/context/AuthContext";
 import { LogoutButton } from "@/app/components/LogoutButton";
+import { WAITER_HOME_PATH } from "@/lib/waiterMode";
 
 /**
  * Casca visual do painel: menu lateral esquerdo escuro (#0d0f12) + área de
@@ -120,6 +121,8 @@ function toggleSidebarCollapsed(): void {
 /** Página atual do painel (usada para destacar o item ativo). */
 export type PanelPage =
   | "pedidos"
+  | "mesas"
+  | "garcom"
   | "dashboard"
   | "clientes"
   | "cupons"
@@ -138,6 +141,8 @@ export type PanelPage =
 /** Ícones desenhados em linha (sem dependência externa). */
 type IconName =
   | "orders"
+  | "tables"
+  | "waiter"
   | "dashboard"
   | "customers"
   | "coupons"
@@ -158,6 +163,12 @@ interface NavItem {
 /** Menus operacionais de loja. */
 const STORE_NAV_ITEMS: NavItem[] = [
   { page: "pedidos", href: "/painel", label: "Pedidos", icon: "orders" },
+  {
+    page: "mesas",
+    href: "/painel/mesas",
+    label: "Mesas",
+    icon: "tables",
+  },
   {
     page: "dashboard",
     href: "/painel/dashboard",
@@ -243,9 +254,33 @@ const SAAS_NAV_ITEMS: NavItem[] = [
   },
 ];
 
+/**
+ * Menus do **modo garçom** (`lib/waiterMode.ts`).
+ *
+ * O aparelho no salão não vê nada de gestão: só as mesas e a saída do modo
+ * (que devolve o painel completo a quem tem o PIN). O middleware repete a
+ * trava no servidor, então esconder o item aqui é só usabilidade.
+ */
+const WAITER_NAV_ITEMS: NavItem[] = [
+  {
+    page: "mesas",
+    href: WAITER_HOME_PATH,
+    label: "Mesas",
+    icon: "tables",
+  },
+  {
+    page: "garcom",
+    href: "/painel/garcom",
+    label: "Sair do modo garçom",
+    icon: "waiter",
+  },
+];
+
 /** Rota atual → página destacada na sidebar. */
 export function resolvePanelPage(pathname: string): PanelPage | null {
   if (pathname.startsWith("/painel/dashboard")) return "dashboard";
+  if (pathname.startsWith("/painel/mesas")) return "mesas";
+  if (pathname.startsWith("/painel/garcom")) return "garcom";
   if (pathname.startsWith("/painel/clientes")) return "clientes";
   if (pathname.startsWith("/painel/cupons")) return "cupons";
   if (pathname.startsWith("/painel/fidelidade")) return "fidelidade";
@@ -293,6 +328,20 @@ function NavIcon({ name }: { name: IconName }) {
       <>
         <path d="M8 3h8a2 2 0 0 1 2 2v16l-3-2-3 2-3-2-3 2V5a2 2 0 0 1 2-2Z" />
         <path d="M9 8h6M9 12h6" />
+      </>
+    ),
+    tables: (
+      <>
+        <path d="M3 7h18" />
+        <path d="M4.5 10h15v3h-15z" />
+        <path d="M7 13v7M17 13v7" />
+      </>
+    ),
+    waiter: (
+      <>
+        <circle cx="12" cy="6.5" r="2.5" />
+        <path d="M5 17.5a7 7 0 0 1 14 0" />
+        <path d="M3 20.5h18" />
       </>
     ),
     dashboard: (
@@ -397,6 +446,7 @@ interface SidebarTooltipState {
 function SidebarBody({
   currentUser,
   isSuperAdmin,
+  isWaiterMode = false,
   onNavigate,
   onClose,
   isCollapsed = false,
@@ -404,6 +454,8 @@ function SidebarBody({
 }: {
   currentUser: AuthUser;
   isSuperAdmin: boolean;
+  /** Aparelho em modo garçom: menu reduzido ao salão + saída do modo. */
+  isWaiterMode?: boolean;
   onNavigate?: () => void;
   onClose?: () => void;
   /** Modo compacto do desktop: somente ícones, com tooltip em cada item. */
@@ -413,7 +465,17 @@ function SidebarBody({
 }) {
   const pathname = usePathname();
   const currentPage = resolvePanelPage(pathname);
-  const navItems = isSuperAdmin ? SAAS_NAV_ITEMS : STORE_NAV_ITEMS;
+  const navItems = isWaiterMode
+    ? WAITER_NAV_ITEMS
+    : isSuperAdmin
+      ? SAAS_NAV_ITEMS
+      : STORE_NAV_ITEMS;
+  /** Rótulo do rodapé: no salão o que importa é o modo, não o plano. */
+  const roleLabel = isWaiterMode
+    ? "Modo garçom"
+    : isSuperAdmin
+      ? "Super Admin"
+      : currentUser.establishment || "Administrador";
 
   const initials = (currentUser.name ?? "")
     .split(" ")
@@ -474,12 +536,16 @@ function SidebarBody({
         }`}
       >
         <Link
-          href={isSuperAdmin ? "/painel/admin" : "/painel"}
+          href={
+            isWaiterMode ? WAITER_HOME_PATH : isSuperAdmin ? "/painel/admin" : "/painel"
+          }
           onClick={handleNavigate}
           aria-label={
-            isSuperAdmin
-              ? "Ipepper — ir para a Dashboard SaaS"
-              : "Ipepper — ir para Pedidos"
+            isWaiterMode
+              ? "Ipepper — ir para as mesas"
+              : isSuperAdmin
+                ? "Ipepper — ir para a Dashboard SaaS"
+                : "Ipepper — ir para Pedidos"
           }
           className="flex min-w-0 items-center justify-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
         >
@@ -562,6 +628,11 @@ function SidebarBody({
           isCollapsed ? "px-2" : "px-2.5"
         }`}
       >
+        {isWaiterMode && !isCollapsed && (
+          <p className="mb-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-300">
+            Modo garçom · salão
+          </p>
+        )}
         <ul className="space-y-1">
           {navItems.map((item) => {
             const isActive = currentPage === item.page;
@@ -638,11 +709,7 @@ function SidebarBody({
               {initials}
             </span>
             <span className="sr-only">
-              {`${currentUser.name || "Usuário"} — ${
-                isSuperAdmin
-                  ? "Super Admin"
-                  : currentUser.establishment || "Administrador"
-              }`}
+              {`${currentUser.name || "Usuário"} — ${roleLabel}`}
             </span>
             <LogoutButton variant="dark" compact />
           </div>
@@ -660,9 +727,7 @@ function SidebarBody({
                   {currentUser.name || "Usuário"}
                 </p>
                 <p className="mt-0.5 truncate text-[11px] font-medium leading-tight text-slate-400">
-                  {isSuperAdmin
-                    ? "Super Admin"
-                    : currentUser.establishment || "Administrador"}
+                  {roleLabel}
                 </p>
               </div>
             </div>
@@ -698,10 +763,13 @@ function SidebarBody({
 export function PanelShell({
   currentUser,
   isSuperAdmin,
+  isWaiterMode = false,
   children,
 }: {
   currentUser: AuthUser;
   isSuperAdmin: boolean;
+  /** Aparelho em modo garçom: menu lateral reduzido ao salão. */
+  isWaiterMode?: boolean;
   children: ReactNode;
 }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -748,6 +816,7 @@ export function PanelShell({
           <SidebarBody
             currentUser={currentUser}
             isSuperAdmin={isSuperAdmin}
+            isWaiterMode={isWaiterMode}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapsed={toggleSidebarCollapsed}
           />
@@ -770,6 +839,7 @@ export function PanelShell({
               <SidebarBody
                 currentUser={currentUser}
                 isSuperAdmin={isSuperAdmin}
+                isWaiterMode={isWaiterMode}
                 onNavigate={closeSidebar}
                 onClose={closeSidebar}
               />

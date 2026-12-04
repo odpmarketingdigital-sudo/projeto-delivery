@@ -1,11 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { useCart } from "@/context/CartContext";
-import type {
-  Product,
-  ProductOption,
-  ProductOptionGroup,
-} from "@/lib/types";
+import type { Product, ProductOption } from "@/lib/types";
 import { isPriceOnRequest } from "@/lib/catalogOrder";
 import { getProductImageUrl } from "@/lib/products/productImage";
 import {
@@ -15,6 +11,12 @@ import {
   resolveHalfHalfBasePrice,
   toHalfHalfFlavor,
 } from "@/lib/halfHalf";
+import {
+  describeGroupRequirement,
+  groupMaxSelect,
+  groupMinSelect,
+  isSingleChoiceGroup,
+} from "@/lib/optionGroups";
 
 interface ProductModalProps {
   product: Product | null;
@@ -51,49 +53,10 @@ function normalizeInitialQuantity(
 }
 
 /**
- * Teto de seleções de um grupo. Sem `maxSelect` válido o grupo não tem limite
- * (Infinity) — usado tanto no render (radio × checkbox) quanto no bloqueio.
+ * As regras de seleção (teto/piso/instrução) e a montagem dos grupos a partir
+ * de `addon_groups` vêm de `lib/optionGroups`, módulo compartilhado com o
+ * lançamento de pedidos no salão.
  */
-function groupMaxSelect(group: ProductOptionGroup): number {
-  const max = Number(group.maxSelect);
-  return Number.isFinite(max) && max > 0 ? Math.floor(max) : Infinity;
-}
-
-/**
- * Piso de seleções de um grupo. Grupo obrigatório sempre exige ao menos 1
- * opção, mesmo quando `minSelect` não foi configurado.
- */
-function groupMinSelect(group: ProductOptionGroup): number {
-  const min = Number(group.minSelect);
-  const parsed = Number.isFinite(min) && min > 0 ? Math.floor(min) : 0;
-  return group.required ? Math.max(1, parsed) : parsed;
-}
-
-/** Grupo de escolha única (radio) — teto de 1 opção. */
-function isSingleChoiceGroup(group: ProductOptionGroup): boolean {
-  return groupMaxSelect(group) === 1;
-}
-
-/**
- * Instrução exibida abaixo do título do grupo (ex.: "Escolha 1 opção",
- * "Escolha até 3 opções"). É sempre mostrada — a descrição do grupo, quando
- * existir, aparece como linha de apoio adicional.
- */
-function describeGroupRequirement(min: number, max: number): string {
-  if (max === 1) {
-    return min > 0 ? "Escolha 1 opção" : "Escolha 1 opção (opcional)";
-  }
-  if (max === Infinity) {
-    return min > 0
-      ? `Escolha pelo menos ${min} ${min === 1 ? "opção" : "opções"}`
-      : "Escolha quantas quiser";
-  }
-  if (min > 0 && min === max) {
-    return `Escolha ${min} ${min === 1 ? "opção" : "opções"}`;
-  }
-  if (min > 0) return `Escolha de ${min} a ${max} opções`;
-  return `Escolha até ${max} opções`;
-}
 
 export function ProductModal({
   product,

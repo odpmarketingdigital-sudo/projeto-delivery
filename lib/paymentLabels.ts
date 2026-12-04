@@ -18,6 +18,39 @@ import {
 } from "@/lib/mealVouchers";
 import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
 
+/**
+ * Formas de pagamento do LANÇAMENTO NO SALÃO (mesa e balcão).
+ *
+ * A cobrança acontece no próprio salão, então os rótulos do checkout
+ * ("Pix na entrega", "Cartão na entrega") não se aplicam. Os códigos são
+ * próprios (`*_salao`) para que painel, cupom térmico, WhatsApp e relatórios
+ * exibam o texto correto sem precisar saber o canal do pedido.
+ */
+export const IN_STORE_PAYMENT_OPTIONS = [
+  { value: "dinheiro", label: "Dinheiro" },
+  { value: "pix_salao", label: "Pix (no salão)" },
+  { value: "cartao_salao", label: "Cartão (maquininha)" },
+  { value: "vale_salao", label: "Vale-Refeição (maquininha)" },
+] as const;
+
+/** Códigos aceitos em `orders.payment_method` para pedidos de mesa/balcão. */
+export type InStorePaymentMethod =
+  (typeof IN_STORE_PAYMENT_OPTIONS)[number]["value"];
+
+/**
+ * Normaliza a forma de pagamento do lançamento no salão.
+ * Valores desconhecidos/ausentes caem em `dinheiro` (padrão do checkout).
+ */
+export function normalizeInStorePaymentMethod(
+  value: unknown
+): InStorePaymentMethod {
+  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const match = IN_STORE_PAYMENT_OPTIONS.find(
+    (option) => option.value === raw
+  );
+  return match?.value ?? "dinheiro";
+}
+
 /** Rótulos base (cartão e vale-refeição dependem do que o cliente escolheu). */
 export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   // `pix` = Pix pago NA ENTREGA (o checkout não abre QR Code; o cliente
@@ -31,6 +64,13 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   // Forma legada (gateway/subconta) — mantida só para exibir pedidos antigos.
   pix_online: "PIX Online",
   [MEAL_VOUCHER_PAYMENT_METHOD]: "Vale-Refeição - na entrega",
+  // Lançamento no salão (mesa/balcão): a cobrança é presencial, então os
+  // rótulos não mencionam entrega. Ver `IN_STORE_PAYMENT_OPTIONS`.
+  ...Object.fromEntries(
+    IN_STORE_PAYMENT_OPTIONS.filter(
+      (option) => option.value !== "dinheiro"
+    ).map((option) => [option.value, option.label] as [string, string])
+  ),
 };
 
 /**

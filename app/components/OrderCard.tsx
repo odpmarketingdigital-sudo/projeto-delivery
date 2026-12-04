@@ -3,10 +3,10 @@
 import type { OrderStatus, PanelOrder } from "@/lib/types";
 import {
   ORDER_STATUS_META,
-  nextOrderActionLabel,
-  nextOrderStatus,
-  orderDeliveryType,
-  orderStatusLabel,
+  nextOrderActionLabelForOrder,
+  nextOrderStatusForOrder,
+  orderChannelMeta,
+  orderStatusLabelForOrder,
 } from "@/lib/orderStatus";
 import {
   formatEstimatedDeliveryWindowLabel,
@@ -88,14 +88,16 @@ export function OrderCard({
   isDragging = false,
 }: OrderCardProps) {
   const meta = ORDER_STATUS_META[order.status];
-  // Modalidade do pedido: em retirada a etapa final é "Pronto para buscar".
-  const deliveryType = orderDeliveryType(order);
-  const isPickup = deliveryType === "retirada";
-  const statusLabel = orderStatusLabel(order.status, deliveryType);
+  // Canal de atendimento (Delivery / Retirada / Mesa 01 / Balcão): além do
+  // badge de origem, define o rótulo da etapa final e da ação de avançar.
+  const channelMeta = orderChannelMeta(order);
+  const statusLabel = orderStatusLabelForOrder(order);
   const isPending = order.status === "pendente";
   const isCancelled = order.status === "cancelado";
-  const nextStatus = nextOrderStatus(order.status);
-  const nextActionLabel = nextOrderActionLabel(order.status, deliveryType);
+  // Próxima etapa pela ação do card: em pedidos de mesa o preparo conclui o
+  // pedido direto (pula a etapa de entrega) — ver `nextOrderStatusForOrder`.
+  const nextStatus = nextOrderStatusForOrder(order);
+  const nextActionLabel = nextOrderActionLabelForOrder(order);
   // Pedido com atualização em andamento não pode ser arrastado (evita corrida).
   const isDraggable = Boolean(onDragStart) && !isBusy;
   const estimateWindow = parseEstimatedDeliveryWindow(
@@ -151,16 +153,13 @@ export function OrderCard({
           <p className="mt-0.5 whitespace-nowrap text-[11px] font-medium text-slate-600">
             {formatDateTime(order.created_at)}
           </p>
-          {/* Modalidade: a loja precisa saber de imediato se prepara entrega
-              ou retirada no balcão. */}
+          {/* Origem: a loja precisa saber de imediato se prepara entrega,
+              retirada, mesa ou balcão. */}
           <p
-            className={`mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-              isPickup
-                ? "bg-violet-100 text-violet-700"
-                : "bg-sky-100 text-sky-700"
-            }`}
+            className={`mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${channelMeta.badgeClass}`}
           >
-            {isPickup ? "🛍️ Retirada" : "🛵 Entrega"}
+            <span aria-hidden="true">{channelMeta.icon}</span>
+            {channelMeta.originLabel}
           </p>
           {estimateLabel && !isCancelled && order.status !== "finalizado" && (
             <p className="mt-1 text-[11px] font-bold text-amber-600">

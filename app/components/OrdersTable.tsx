@@ -3,8 +3,8 @@
 import type { PanelOrder } from "@/lib/types";
 import {
   ORDER_STATUS_META,
-  orderDeliveryType,
-  orderStatusLabel,
+  orderChannelMeta,
+  orderStatusLabelForOrder,
 } from "@/lib/orderStatus";
 import { STORE_TIME_ZONE } from "@/lib/openingHours";
 
@@ -99,11 +99,10 @@ export function OrdersTable({
         <tbody className="divide-y divide-slate-200">
           {orders.map((order) => {
             const meta = ORDER_STATUS_META[order.status];
-            // Pedidos de retirada exibem "Pronto para buscar" na etapa final.
-            const statusLabel = orderStatusLabel(
-              order.status,
-              orderDeliveryType(order)
-            );
+            // Origem do pedido (Delivery / Retirada / Mesa X / Balcão) e rótulo
+            // do status adaptado ao canal (ver `lib/orderStatus`).
+            const channelMeta = orderChannelMeta(order);
+            const statusLabel = orderStatusLabelForOrder(order);
             const shortNumber =
               shortNumbers.get(order.id) ?? `#${order.id.slice(0, 8)}`;
 
@@ -118,6 +117,12 @@ export function OrdersTable({
               >
                 <td className="whitespace-nowrap px-4 py-3 font-bold text-slate-900">
                   {shortNumber}
+                  <span
+                    className={`mt-1 flex w-fit items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${channelMeta.badgeClass}`}
+                  >
+                    <span aria-hidden="true">{channelMeta.icon}</span>
+                    {channelMeta.originLabel}
+                  </span>
                 </td>
                 <td className="px-4 py-3">
                   <p className="font-medium text-slate-800">

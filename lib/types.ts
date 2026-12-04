@@ -106,6 +106,117 @@ export type OrderStatus =
   | "finalizado"
   | "cancelado";
 
+/**
+ * Canal de atendimento do pedido (`orders.service_channel`, migração
+ * 20261202000001):
+ *
+ * - `delivery` → pedido do checkout público para entrega em domicílio;
+ * - `pickup`   → pedido do checkout público para retirada no balcão;
+ * - `table`    → pedido lançado pelo painel em uma mesa do salão;
+ * - `counter`  → pedido lançado pelo painel direto no balcão (para levar ou
+ *                consumir no local), sem mesa.
+ *
+ * Pedidos antigos não têm a coluna e o canal é derivado de `delivery_type`
+ * (`lib/orderStatus.ts` → `orderServiceChannel`).
+ */
+export type OrderServiceChannel = "delivery" | "pickup" | "table" | "counter";
+
+/**
+ * Situação da sessão de uma mesa (`restaurant_tables.status`):
+ *
+ * - `livre`    → disponível para receber clientes;
+ * - `ocupada`  → em uso (há pedidos abertos na mesa);
+ * - `fechando` → conta pedida, aguardando o pagamento para liberar a mesa.
+ */
+export type RestaurantTableStatus = "livre" | "ocupada" | "fechando";
+
+/**
+ * Mesa do salão do estabelecimento (linha de `public.restaurant_tables`,
+ * migração 20261202000001). Gerida em `/painel/mesas`.
+ */
+export interface RestaurantTable {
+  id: string;
+  establishment_id: string;
+  /** Nome exibido (ex.: "Mesa 01"). Único por estabelecimento. */
+  label: string;
+  /** Ordem de exibição no salão. */
+  sort_order: number;
+  status: RestaurantTableStatus;
+  /** Início da ocupação atual (null quando a mesa está livre). */
+  session_started_at: string | null;
+  created_at: string;
+  updated_at: string;
+  /**
+   * Resumo da comanda da sessão, calculado pelo `GET /api/tables`: quantidade e
+   * total em R$ dos pedidos em produção (`pendente`, `preparando`, `entrega`) e
+   * dos já entregues (`finalizado`) lançados nesta sessão — ver
+   * `lib/tableSession.ts`. Ausente quando o objeto vem de outro endpoint (ex.:
+   * resposta do POST).
+   */
+  open_orders?: number;
+  open_total?: number;
+  /**
+   * Pedidos da sessão aberta já marcados como **pagos** no painel
+   * (`PATCH /api/tables/orders { action: "mark_paid" }`). Ausente quando o
+   * objeto vem de outro endpoint (ex.: resposta do POST).
+   */
+  paid_orders?: number;
+  /** Total em R$ dos pedidos da sessão já marcados como pagos. */
+  paid_total?: number;
+}
+
+/**
+ * Pedido de uma sessão de mesa devolvido por `GET /api/tables/session`.
+ *
+ * É um subconjunto da linha de `public.orders` (a rota usa `select("*")`), com
+ * os campos consumidos pela comanda do salão: itens, status, forma de pagamento
+ * e a marcação manual de pagamento (`payment_status`).
+ *
+ * Pedidos já entregues (`finalizado`) continuam aqui enquanto a conta não é
+ * fechada — ver `lib/tableSession.ts`.
+ */
+export interface TableSessionOrder {
+  id: string;
+  status?: string | null;
+  /** `pendente` | `pago` | `expirado` | `cancelado` (pagamento no salão). */
+  payment_status?: string | null;
+  total?: number | string | null;
+  payment_method?: string | null;
+  notes?: string | null;
+  created_at?: string | null;
+  customer_name?: string | null;
+  items?: PanelOrderItem[];
+}
+
+/** Comanda aberta de uma mesa (`GET /api/tables/session`). */
+export interface TableSession {
+  /**
+   * Quantidade de pedidos na comanda: em produção (pendente/preparando/entrega)
+   * + os já entregues (`finalizado`) desta sessão.
+   */
+  open_orders: number;
+  /** Consumo total da sessão em R$ (inclui pedidos já pagos). */
+  open_total: number;
+  /** Parte do consumo já marcada como paga. */
+  paid_total: number;
+  /** `open_total - paid_total` — o que falta receber para liberar a mesa. */
+  unpaid_total: number;
+  orders: TableSessionOrder[];
+}
+
+/** Normaliza o status da mesa (retorna `null` para valores desconhecidos). */
+export function normalizeRestaurantTableStatus(
+  value: unknown
+): RestaurantTableStatus | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "livre") return "livre";
+  if (normalized === "ocupada") return "ocupada";
+  if (normalized === "fechando") return "fechando";
+  return null;
+}
+
+
 /** Item de pedido no formato jsonb gravado em `public.orders.items`. */
 export interface PanelOrderItem {
   product_id?: string;
@@ -184,6 +295,16 @@ export interface PanelOrder {
   payment_confirmed_at?: string | null;
   /** Tipo informado pela loja, quando disponível (`entrega`/`retirada`). */
   delivery_type?: string | null;
+  /**
+   * Canal de atendimento gravado em `orders.service_channel` (migração
+   * 20261202000001). Nulo em pedidos antigos — use `orderServiceChannel()`
+   * (`lib/orderStatus.ts`) para obter o canal efetivo.
+   */
+  service_channel?: string | null;
+  /** Mesa do pedido (coluna `orders.table_id`, apenas canal `table`). */
+  table_id?: string | null;
+  /** Snapshot do nome da mesa no momento do pedido (`orders.table_label`). */
+  table_label?: string | null;
   status: OrderStatus;
   /** Motivo informado pelo atendente ao cancelar (coluna `cancellation_reason`). */
   cancellation_reason?: string | null;

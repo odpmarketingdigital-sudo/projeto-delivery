@@ -1,4 +1,10 @@
-import type { OrderStatus } from "@/lib/types";
+import type { OrderServiceChannel, OrderStatus } from "@/lib/types";
+
+/**
+ * Reexportado para que as telas importem canal de atendimento e rótulos do
+ * mesmo módulo (`@/lib/orderStatus`), sem precisar de dois caminhos.
+ */
+export type { OrderServiceChannel };
 
 /** Metadados visuais de cada status de pedido no painel. */
 export interface OrderStatusMeta {
@@ -87,6 +93,137 @@ export function orderDeliveryTypeLabel(
   return deliveryType === "retirada" ? "Retirada" : "Entrega";
 }
 
+// ---------------------------------------------------------------------------
+// Canal de atendimento (origem do pedido)
+// ---------------------------------------------------------------------------
+
+/**
+ * Campos mínimos usados para descobrir o canal de atendimento de um pedido.
+ * `service_channel`, `table_id` e `table_label` vêm da migração 20261202000001.
+ */
+export interface OrderServiceChannelFields extends OrderDeliveryTypeFields {
+  service_channel?: string | null;
+  table_id?: string | null;
+  table_label?: string | null;
+}
+
+/** Normaliza `orders.service_channel` (aceita aliases em pt-BR). */
+export function normalizeOrderServiceChannel(
+  value: unknown
+): OrderServiceChannel | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "delivery") return "delivery";
+  if (normalized === "pickup" || normalized === "retirada") return "pickup";
+  if (normalized === "table" || normalized === "mesa") return "table";
+  if (normalized === "counter" || normalized === "balcao" || normalized === "balcão") {
+    return "counter";
+  }
+  return null;
+}
+
+/**
+ * Canal de atendimento efetivo do pedido.
+ *
+ * Usa `service_channel` quando gravado e, para pedidos anteriores à coluna,
+ * deriva da modalidade: `retirada` → `pickup`, `entrega` → `delivery`. Um
+ * pedido com `table_id` (mas sem `service_channel`, cenário de base legada
+ * atualizada pela metade) é tratado como `table`.
+ */
+export function orderServiceChannel(
+  order: OrderServiceChannelFields | null | undefined
+): OrderServiceChannel {
+  const explicit = normalizeOrderServiceChannel(order?.service_channel);
+  if (explicit) return explicit;
+
+  const text = (value: unknown): string =>
+    typeof value === "string" ? value.trim() : "";
+  if (text(order?.table_id)) return "table";
+
+  return orderDeliveryType(order) === "retirada" ? "pickup" : "delivery";
+}
+
+/**
+ * Modalidade logística equivalente ao canal: mesa e balcão não têm entrega
+ * (sem taxa e sem endereço), portanto são tratados como `retirada` em todo o
+ * fluxo já existente (rótulos, WhatsApp, rastreio).
+ */
+export function orderDeliveryTypeForChannel(
+  channel: OrderServiceChannel
+): OrderDeliveryType {
+  return channel === "delivery" ? "entrega" : "retirada";
+}
+
+/** Metadados visuais do canal de atendimento (badge de origem no card). */
+export interface OrderChannelMeta {
+  channel: OrderServiceChannel;
+  /** Nome do canal: "Delivery" | "Retirada" | "Mesa" | "Balcão". */
+  label: string;
+  /** Origem completa: "Delivery" | "Retirada" | "Mesa 01" | "Balcão". */
+  originLabel: string;
+  /** Classes do badge (fundo/texto/anel) no tema claro do painel. */
+  badgeClass: string;
+  /** Ícone curto exibido antes do rótulo de origem. */
+  icon: string;
+}
+
+/**
+ * Metadados do canal do pedido para os badges de origem (Kanban, tabela e
+ * detalhes). No canal de mesa o rótulo completo usa o snapshot `table_label`
+ * ("Mesa 01"), preservado mesmo se a mesa for excluída.
+ */
+export function orderChannelMeta(
+  order: OrderServiceChannelFields | null | undefined
+): OrderChannelMeta {
+  const channel = orderServiceChannel(order);
+  const label = (value: unknown): string =>
+    typeof value === "string" ? value.trim() : "";
+  const tableLabel = label(order?.table_label);
+
+  if (channel === "table") {
+    return {
+      channel,
+      label: "Mesa",
+      originLabel: tableLabel || "Mesa",
+      badgeClass: "bg-teal-100 text-teal-800 ring-teal-200",
+      icon: "🍽️",
+    };
+  }
+  if (channel === "counter") {
+    return {
+      channel,
+      label: "Balcão",
+      originLabel: "Balcão",
+      badgeClass: "bg-indigo-100 text-indigo-800 ring-indigo-200",
+      icon: "🧾",
+    };
+  }
+  if (channel === "pickup") {
+    return {
+      channel,
+      label: "Retirada",
+      originLabel: "Retirada",
+      badgeClass: "bg-violet-100 text-violet-800 ring-violet-200",
+      icon: "🛍️",
+    };
+  }
+  return {
+    channel,
+    label: "Delivery",
+    originLabel: "Delivery",
+    badgeClass: "bg-sky-100 text-sky-800 ring-sky-200",
+    icon: "🛵",
+  };
+}
+
+/** `true` quando o pedido foi lançado pelo painel (mesa ou balcão). */
+export function isInStoreOrder(
+  order: OrderServiceChannelFields | null | undefined
+): boolean {
+  const channel = orderServiceChannel(order);
+  return channel === "table" || channel === "counter";
+}
+
 export const ORDER_STATUS_META: Record<OrderStatus, OrderStatusMeta> = {
   pendente: {
     label: "Pendente",
@@ -147,6 +284,39 @@ export function nextOrderStatus(status: OrderStatus): OrderStatus | null {
     : null;
 }
 
+/**
+ * Campos mínimos de um pedido para resolver a etapa seguinte pelo canal.
+ * `PanelOrder` satisfaz esta forma sem conversão.
+ */
+export interface OrderFlowOrder extends OrderServiceChannelFields {
+  status: OrderStatus;
+}
+
+/**
+ * Próxima etapa considerando o canal de atendimento.
+ *
+ * Pedido de **mesa** (`table`) é servido no próprio salão, então não existe a
+ * etapa "saiu para entrega" para ele: a ação de **Próxima etapa** a partir do
+ * preparo conclui o pedido direto em `finalizado` (coluna
+ * "Concluídos / Entregues"), pulando a etapa intermediária `entrega`. Os demais
+ * canais (`delivery`, `pickup`, `counter`) mantêm o fluxo linear de
+ * `nextOrderStatus`.
+ *
+ * Somente as ações de avanço passam por aqui. A alteração manual — o seletor de
+ * status do modal e o arraste entre colunas do Kanban — continua livre para
+ * posicionar o pedido em qualquer etapa.
+ */
+export function nextOrderStatusForOrder(
+  order: OrderFlowOrder
+): OrderStatus | null {
+  const next = nextOrderStatus(order.status);
+  if (!next) return null;
+  if (next === "entrega" && orderServiceChannel(order) === "table") {
+    return "finalizado";
+  }
+  return next;
+}
+
 /** Rótulo curto da ação rápida que avança o pedido para a próxima etapa. */
 const NEXT_ORDER_ACTION_LABEL: Partial<Record<OrderStatus, string>> = {
   pendente: "Preparar",
@@ -174,6 +344,38 @@ export function orderStatusLabel(
 }
 
 /**
+ * Rótulo do status considerando o CANAL de atendimento.
+ *
+ * A etapa `entrega` (pedido saiu do preparo) muda de nome conforme a origem:
+ * - `delivery` → "Saiu para Entrega";
+ * - `pickup`   → "Pronto para buscar";
+ * - `table`    → "Pronto para servir";
+ * - `counter`  → "Pronto para retirar".
+ */
+export function orderStatusLabelForChannel(
+  status: OrderStatus,
+  channel: OrderServiceChannel
+): string {
+  if (status === "entrega") {
+    if (channel === "table") return "Pronto para servir";
+    if (channel === "counter") return "Pronto para retirar";
+    if (channel === "pickup") return "Pronto para buscar";
+  }
+  return ORDER_STATUS_META[status].label;
+}
+
+/** Rótulo do status a partir do próprio pedido (canal já resolvido). */
+export function orderStatusLabelForOrder(order: {
+  status: OrderStatus;
+  service_channel?: string | null;
+  table_id?: string | null;
+  delivery_type?: string | null;
+  customer_address?: OrderServiceChannelFields["customer_address"];
+}): string {
+  return orderStatusLabelForChannel(order.status, orderServiceChannel(order));
+}
+
+/**
  * Texto da ação de avançar exibido no card (ex.: "Preparar").
  * Retorna null quando não há próxima etapa (finalizado/cancelado).
  *
@@ -189,6 +391,31 @@ export function nextOrderActionLabel(
     return "Marcar pronto";
   }
   return NEXT_ORDER_ACTION_LABEL[status] ?? null;
+}
+
+/**
+ * Ação de avançar a partir do próprio pedido.
+ *
+ * Em mesa (`table`) o pedido sai do preparo direto para a mesa e é concluído
+ * ("Servir e concluir" — ver `nextOrderStatusForOrder`, que pula a etapa
+ * `entrega`); no balcão a ação entrega o pedido ao cliente. Nos canais do
+ * checkout mantemos o comportamento histórico de `nextOrderActionLabel`.
+ */
+export function nextOrderActionLabelForOrder(
+  order: OrderFlowOrder
+): string | null {
+  if (!nextOrderStatusForOrder(order)) return null;
+
+  const channel = orderServiceChannel(order);
+  if (order.status === "preparando") {
+    if (channel === "table") return "Servir e concluir";
+    if (channel === "counter") return "Entregar no balcão";
+    if (channel === "pickup") return "Marcar pronto";
+  }
+  return nextOrderActionLabel(
+    order.status,
+    orderDeliveryTypeForChannel(channel)
+  );
 }
 
 /**
