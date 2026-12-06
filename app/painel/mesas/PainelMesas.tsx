@@ -15,6 +15,7 @@ import {
 } from "@/lib/types";
 import { InStoreOrderModal } from "./InStoreOrderModal";
 import { TableComandaDrawer } from "./TableComandaDrawer";
+import { TableQrModal } from "./TableQrModal";
 
 /**
  * Mapa de salão do painel (`/painel/mesas`).
@@ -122,6 +123,9 @@ export function PainelMesas({
   const [deleteTarget, setDeleteTarget] = useState<RestaurantTable | null>(
     null
   );
+
+  // QR Code / link público da mesa (menu "QR Code" do card).
+  const [qrTarget, setQrTarget] = useState<RestaurantTable | null>(null);
 
   // Descarta respostas fora de ordem quando o estabelecimento muda rápido.
   const requestSeq = useRef(0);
@@ -231,6 +235,17 @@ export function PainelMesas({
   /** Nome da loja para o cabeçalho do cupom térmico. */
   const establishmentName = useMemo(
     () => establishments.find((est) => est.id === selectedId)?.name ?? "",
+    [establishments, selectedId]
+  );
+
+  /**
+   * Slug público da loja — base do link/QR Code das mesas
+   * (`/<slug>?mesa=CODIGO`). `null` quando a loja ainda não tem slug cadastrado;
+   * o modal de QR avisa o lojista nesse caso.
+   */
+  const establishmentSlug = useMemo(
+    () =>
+      establishments.find((est) => est.id === selectedId)?.slug?.trim() || null,
     [establishments, selectedId]
   );
 
@@ -776,6 +791,14 @@ export function PainelMesas({
                         Comanda
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => setQrTarget(table)}
+                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                      >
+                        QR Code
+                      </button>
+
                       {table.status === "ocupada" && (
                         <button
                           type="button"
@@ -854,6 +877,15 @@ export function PainelMesas({
           />
         )}
       </main>
+
+      {qrTarget && (
+        <TableQrModal
+          table={qrTarget}
+          slug={establishmentSlug}
+          establishmentName={establishmentName}
+          onClose={() => setQrTarget(null)}
+        />
+      )}
 
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">

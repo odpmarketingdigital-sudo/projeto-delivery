@@ -15,6 +15,7 @@ import { ProductCard } from "@/app/components/ProductCard";
 import { ProductModal } from "@/app/components/ProductModal";
 import { CartSummary } from "@/app/components/CartSummary";
 import { CartDrawer } from "@/app/components/CartDrawer";
+import { TableOrdersCard } from "@/app/components/TableOrdersCard";
 import {
   BOTTOM_NAV_FIXED_CONTAINER,
   StorefrontBottomNav,
@@ -23,6 +24,8 @@ import {
 import { useCart } from "@/context/CartContext";
 import { useTrackableOrder } from "@/app/components/useTrackableOrder";
 import { useIsMounted } from "@/app/components/useIsMounted";
+import { usePublicTable } from "@/app/components/usePublicTable";
+import { usePublicTableOrders } from "@/app/components/usePublicTableOrders";
 import { normalizeMinOrderValue } from "@/lib/minOrder";
 
 const formatBRL = (value: number) =>
@@ -53,6 +56,8 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
   const [currentCategory, setCurrentCategory] = useState<string>("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  // Aviso de sucesso depois de enviar um pedido pela sacola (modo mesa).
+  const [tableNotice, setTableNotice] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Cardápio dinâmico (API pública /api/menu — não exige sessão).
@@ -89,6 +94,36 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
   // API — sem slug conhecido o link não é montado (evita `/undefined/pedidos`).
   const publicSlug = slug ?? menu?.establishment.slug ?? null;
   const ordersHref = publicSlug ? `/${publicSlug}/pedidos` : null;
+
+  // Mesa do salão (QR Code impresso na mesa): `/<slug>?mesa=CODIGO`. A
+  // validação roda em `GET /api/tables/public` (loja + mesa ativa) e o vínculo
+  // segue para a sacola — o pedido entra na comanda da mesa.
+  const { table: publicTable, error: tableError } = usePublicTable(publicSlug);
+
+  /**
+   * MODO MESA: com um QR Code válido a vitrine deixa de ser cardápio de
+   * delivery — some o horário/selo, o pedido mínimo e a navegação inferior, e o
+   * cliente passa a ver "o que já pedi nesta mesa" (somente leitura) junto do
+   * cardápio. O botão da sacola grava o pedido direto na comanda.
+   */
+  const isTableMode = publicTable != null;
+
+  // Comanda pública da mesa: pedidos da sessão + consumo acumulado.
+  const tableOrders = usePublicTableOrders(publicSlug, publicTable);
+
+  // Aviso de sucesso após enviar um pedido pela sacola (some sozinho).
+  useEffect(() => {
+    if (!tableNotice) return;
+    const timer = window.setTimeout(() => setTableNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [tableNotice]);
+
+  const handleTableOrderPlaced = () => {
+    setTableNotice(
+      `Pedido enviado para a ${publicTable?.label ?? "mesa"}! Acompanhe o preparo aqui.`
+    );
+    tableOrders.refresh();
+  };
 
   // Status calculado com o horário de Brasília (o servidor pode rodar em UTC).
   // Exige `isMounted`: o relógio do navegador só é confiável no cliente — no
@@ -183,9 +218,19 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
   // Espaço reservado no fim do conteúdo para a barra inferior fixa. A barra da
   // sacola (`CartSummary`) aparece empilhada acima da navegação e cresce com o
   // aviso de loja fechada — por isso o padding muda junto.
+  //
+  // No MODO MESA não existe navegação inferior (o cliente está no salão): a
+  // altura reservada considera apenas o resumo da sacola, quando há itens.
   const storeClosed = storeStatus ? !storeStatus.isOpen : false;
+  const showBottomNav = !isTableMode;
   const contentBottomPadding =
-    itemCount > 0 ? (storeClosed ? "pb-56" : "pb-40") : "pb-24";
+    itemCount > 0
+      ? storeClosed
+        ? "pb-56"
+        : "pb-40"
+      : showBottomNav
+        ? "pb-24"
+        : "pb-10";
 
   // Converte o payload dinâmico (MenuProduct + adicionais) para o formato de
   // exibição do cardápio (Product com option_groups).
@@ -381,7 +426,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
               </span>
             )}
 
-            {storeStatus && (
+            {storeStatus && !isTableMode && (
               <div className="mt-1 flex flex-col items-center gap-1">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold uppercase tracking-widest ${
@@ -409,7 +454,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
               </div>
             )}
 
-            {minOrderValue > 0 && (
+            {minOrderValue > 0 && !isTableMode && (
               <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
                 Pedido mínimo: {formatBRL(minOrderValue)}
               </span>
@@ -417,6 +462,70 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
           </div>
         </div>
       </header>
+
+      {/*
+        Mesa do salão (QR Code): o cliente precisa saber que o pedido será
+        entregue na mesa, sem taxa de entrega. O QR inválido também aparece aqui
+        — o cliente continua podendo pedir entrega/retirada.
+      */}
+      {(publicSlug && (publicTable || tableError)) && (
+        <div className="w-full px-4 sm:px-6">
+          <div className="mx-auto -mt-1 mb-1 max-w-2xl">
+            {publicTable ? (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 dark:border-teal-500/30 dark:bg-teal-500/10"
+              >
+                <span aria-hidden="true" className="text-xl leading-none">
+                  🍽️
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-teal-800 dark:text-teal-200">
+                    Você está na {publicTable.label}
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-teal-700 dark:text-teal-300">
+                    Seu pedido vai direto para a mesa, sem taxa de entrega. O
+                    pagamento é acertado na comanda com o atendente.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div
+                role="alert"
+                className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-500/30 dark:bg-amber-500/10"
+              >
+                <p className="text-sm font-bold text-amber-800 dark:text-amber-200">
+                  QR Code da mesa não reconhecido
+                </p>
+                <p className="mt-0.5 text-xs leading-relaxed text-amber-700 dark:text-amber-300">
+                  {tableError} Você pode continuar pedindo para entrega ou
+                  retirada, ou chamar o atendente.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Comanda pública da mesa (somente leitura): o cliente vê o que já pediu
+          e o consumo acumulado da sessão. Fica acima do cardápio e das
+          categorias para não se perder na rolagem. */}
+      {isTableMode && publicTable && (
+        <div className="w-full px-4 sm:px-6">
+          <div className="mx-auto mb-2 mt-1 max-w-2xl">
+            <TableOrdersCard
+              tableLabel={publicTable.label}
+              orders={tableOrders.orders}
+              total={tableOrders.total}
+              ordersCount={tableOrders.ordersCount}
+              isLoading={tableOrders.isLoading}
+              error={tableOrders.error}
+              onRefresh={tableOrders.refresh}
+              notice={tableNotice}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Barra de Navegação por Categorias (Sticky Top ao Rolar) */}
       {categories.length > 0 && (
@@ -637,12 +746,15 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
         establishment={menu?.establishment ?? null}
         storeClosed={storeClosed}
         nextOpeningLabel={nextOpeningLabel}
+        table={publicTable}
+        onTableOrderPlaced={handleTableOrderPlaced}
       />
 
       {/* Barra inferior fixa da vitrine: resumo da sacola (quando há itens)
           empilhado acima da navegação principal. O container único garante que
           a navegação nunca cubra o CTA da sacola — e o padding do `<main>`
-          (`contentBottomPadding`) reserva essa altura no fim da listagem. */}
+          (`contentBottomPadding`) reserva essa altura no fim da listagem.
+          No MODO MESA a navegação (cardápio/pedidos/conta) não existe. */}
       <div className={`${BOTTOM_NAV_FIXED_CONTAINER} flex flex-col`}>
         {itemCount > 0 && (
           <CartSummary
@@ -651,15 +763,18 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
             storeClosed={storeClosed}
             nextOpeningLabel={nextOpeningLabel}
             minOrderValue={minOrderValue}
+            tableLabel={publicTable?.label ?? null}
           />
         )}
-        <StorefrontBottomNav
-          active="menu"
-          onShowMenu={showMenu}
-          trackHref={trackHref}
-          ordersHref={ordersHref}
-          isTrackLoading={isTrackLoading}
-        />
+        {showBottomNav && (
+          <StorefrontBottomNav
+            active="menu"
+            onShowMenu={showMenu}
+            trackHref={trackHref}
+            ordersHref={ordersHref}
+            isTrackLoading={isTrackLoading}
+          />
+        )}
       </div>
     </div>
   );

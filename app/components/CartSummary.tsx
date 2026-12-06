@@ -18,6 +18,14 @@ interface CartSummaryProps {
    * 20261111000003. `0`/ausente = sem mínimo.
    */
   minOrderValue?: number;
+  /**
+   * Mesa ativa do QR Code (ex.: "Mesa 04").
+   *
+   * Com mesa o resumo troca o texto de frete por "Pedido na Mesa XX" e não
+   * mostra pedido mínimo — a regra é de entrega e o pedido vai para a comanda
+   * do salão (`POST /api/orders` com `table_code`).
+   */
+  tableLabel?: string | null;
 }
 
 const formatBRL = (value: number) =>
@@ -39,6 +47,7 @@ export function CartSummary({
   storeClosed = false,
   nextOpeningLabel,
   minOrderValue,
+  tableLabel = null,
 }: CartSummaryProps) {
   const { items } = useCart();
 
@@ -72,7 +81,10 @@ export function CartSummary({
 
   // Pedido mínimo (subtotal, sem frete). Abaixo do valor o texto fica âmbar
   // para o cliente perceber antes de abrir a sacola — onde o avanço é bloqueado.
-  const minOrder = normalizeMinOrderValue(minOrderValue);
+  // Com mesa não existe mínimo: a regra é de entrega (ver `minOrderValue`).
+  const tableName = tableLabel?.trim() ?? "";
+  const isTableOrder = tableName.length > 0;
+  const minOrder = isTableOrder ? 0 : normalizeMinOrderValue(minOrderValue);
   const minOrderMissing = minOrder > 0 && subtotal < minOrder;
 
   if (!hasItems) return null;
@@ -115,9 +127,11 @@ export function CartSummary({
             </span>
           ) : (
             <span className="text-[10px] font-medium text-gray-400">
-              {hasPriceOnRequest
-                ? "Valor verificado no WhatsApp"
-                : "Frete calculado na sacola"}
+              {isTableOrder
+                ? `Pedido na ${tableName} · sem taxa`
+                : hasPriceOnRequest
+                  ? "Valor verificado no WhatsApp"
+                  : "Frete calculado na sacola"}
             </span>
           )}
         </div>

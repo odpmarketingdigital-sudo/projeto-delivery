@@ -95,6 +95,11 @@ import {
   normalizeOrderDeliveryType,
   type OrderDeliveryType,
 } from "@/lib/orderStatus";
+import { normalizeTableCode } from "@/lib/tableOrder";
+import {
+  findTableByPublicCode,
+  type PublicTableRow,
+} from "@/lib/tableOrderLookup";
 
 /** Linha de `products` usada no recálculo dos itens do pedido. */
 type OrderProductRow = {
@@ -140,6 +145,31 @@ function normalizeOrderStatusValue(value: unknown): OrderStatusValue | null {
     return normalized as OrderStatusValue;
   }
   return STATUS_ALIASES[normalized] ?? null;
+}
+
+/**
+ * `created_at` de um pedido recém-gravado (relógio do BANCO).
+ *
+ * A sessão da mesa (`restaurant_tables.session_started_at`) precisa começar
+ * exatamente no instante do primeiro pedido: a comanda compara
+ * `orders.created_at >= session_started_at` para saber quais pedidos já
+ * entregues ainda pertencem à mesa (`lib/tableSession.ts`). Usar o relógio da
+ * aplicação poderia marcar a abertura alguns milissegundos À FRENTE do pedido e
+ * "perder" justamente o primeiro lançamento.
+ */
+async function readOrderCreatedAt(
+  adminClient: ReturnType<typeof createAdminClient>,
+  orderId: string
+): Promise<string | null> {
+  const { data, error } = await adminClient
+    .from("orders")
+    .select("created_at")
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (error) return null;
+  const createdAt = (data as { created_at?: string | null } | null)?.created_at;
+  return typeof createdAt === "string" && createdAt.trim() ? createdAt : null;
 }
 
 /**
@@ -231,6 +261,10 @@ export async function GET(request: Request) {
 /**
  * POST /api/orders — cria um pedido vindo do CHECKOUT do cliente.
  *
+ * Também é o endpoint usado pelo **modo mesa** da vitrine: a sacola aberta pelo
+ * QR Code do salão envia o pedido direto (sem checkout), com `table_code` e o
+ * nome na comanda — ver `app/components/CartDrawer.tsx`.
+ *
  * Vitrine pública: NÃO exige sessão (o cliente não tem conta). Todos os
  * valores monetários são RECALCULADOS no servidor a partir de
  * `products`/`addons` — o total do navegador nunca é confiado.
@@ -286,6 +320,15 @@ export async function POST(request: Request) {
      */
     order_type?: string;
     delivery_type?: string;
+    /**
+     * Código público da MESA (QR Code impresso no salão, `?mesa=CODIGO`).
+     *
+     * Quando presente, o servidor revalida o código contra o estabelecimento
+     * (`findTableByPublicCode`) e o pedido passa a ser do canal `table`:
+     * sem endereço, sem taxa de entrega e vinculado à sessão/comanda da mesa.
+     * O navegador nunca envia `table_id` — só o código do QR.
+     */
+    table_code?: string;
     /** Bandeira do vale-refeição/alimentação (somente `vale_refeicao`). */
     meal_voucher?: string;
     /**
@@ -468,6 +511,28 @@ export async function POST(request: Request) {
     );
   }
 
+  // ---- Mesa do cliente (QR Code impresso no salão) --------------------------
+  // O `table_code` chega do cardápio (`?mesa=CODIGO`). A mesa é revalidada aqui
+  // contra o estabelecimento do cardápio: mesa de outra loja, QR antigo ou mesa
+  // com a conta já pedida (`fechando`) recusam o pedido. Quando a mesa é válida,
+  // o pedido entra no canal `table` com o vínculo da sessão da mesa.
+  const tableCode = normalizeTableCode(body.table_code);
+  let tableTarget: PublicTableRow | null = null;
+  if (tableCode) {
+    const tableLookup = await findTableByPublicCode(
+      adminClient,
+      establishmentId,
+      tableCode
+    );
+    if (!tableLookup.ok) {
+      return NextResponse.json(
+        { error: tableLookup.error },
+        { status: tableLookup.status }
+      );
+    }
+    tableTarget = tableLookup.table;
+  }
+
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (rawItems.length === 0) {
     return NextResponse.json({ error: "Seu carrinho está vazio." }, { status: 400 });
@@ -488,10 +553,16 @@ export async function POST(request: Request) {
   // Modalidade do pedido: retirada no balcão dispensa endereço e taxa de
   // entrega. `order_type` é o campo do checkout; `delivery_type` é mantido
   // como alias para integrações externas (ambos aceitam `pickup`/`retirada`).
-  const orderType: OrderDeliveryType =
-    normalizeOrderDeliveryType(body.order_type) ??
-    normalizeOrderDeliveryType(body.delivery_type) ??
-    "entrega";
+  //
+  // Pedido de MESA (QR Code): a modalidade é SEMPRE `retirada` — o cliente está
+  // sentado no salão. Isso zera a taxa, dispensa o endereço e mantém o fluxo
+  // logístico existente (WhatsApp, rastreio e relatórios). O canal de
+  // atendimento (`service_channel = "table"`) é gravado no payload.
+  const orderType: OrderDeliveryType = tableTarget
+    ? "retirada"
+    : (normalizeOrderDeliveryType(body.order_type) ??
+      normalizeOrderDeliveryType(body.delivery_type) ??
+      "entrega");
   const isPickup = orderType === "retirada";
 
   if (customerName.length < 3) {
@@ -986,12 +1057,18 @@ export async function POST(request: Request) {
   // 20261111000003): compara o SUBTOTAL dos itens (sem a taxa de entrega).
   // O valor do navegador nunca é considerado — a regra vale só para o
   // subtotal recalculado aqui, a partir dos preços do banco.
-  const minOrderMessage = describeMinOrderShortfall(
-    normalizeMinOrderValue(
-      (establishment as { min_order_value?: unknown }).min_order_value
-    ),
-    subtotal
-  );
+  //
+  // Pedido de MESA (`tableTarget`) fica fora: o mínimo é uma regra de entrega e
+  // no salão o cliente pede apenas o que quer consumir agora — a sacola aplica a
+  // mesma exceção (ver `app/components/CartDrawer.tsx`).
+  const minOrderMessage = tableTarget
+    ? null
+    : describeMinOrderShortfall(
+        normalizeMinOrderValue(
+          (establishment as { min_order_value?: unknown }).min_order_value
+        ),
+        subtotal
+      );
   if (minOrderMessage) {
     return NextResponse.json({ error: minOrderMessage }, { status: 400 });
   }
@@ -1375,6 +1452,19 @@ export async function POST(request: Request) {
   const itemsData = orderItems ?? [];
   const notesValue = body.notes?.trim() || null;
 
+  /**
+   * Observação usada nas mensagens para a loja (WhatsApp/link do checkout).
+   *
+   * Em pedidos de mesa acrescenta o rótulo ("Pedido na Mesa 04") — assim a
+   * cozinha/atendente sabe para onde levar sem abrir o painel. O campo gravado
+   * em `orders.notes` continua sendo apenas a observação do cliente.
+   */
+  const storeMessageNotes = tableTarget
+    ? [notesValue, `Pedido na ${tableTarget.label}`]
+        .filter((part): part is string => Boolean(part))
+        .join(" · ")
+    : notesValue;
+
   // Bandeira do vale-refeição/alimentação (migração 20261111000004). Além da
   // coluna estruturada `orders.meal_voucher`, o texto entra nas observações
   // quando a coluna ainda não existe na base — assim o entregador nunca perde
@@ -1478,6 +1568,17 @@ export async function POST(request: Request) {
         }
       : {}),
     status: "pendente",
+    // Pedido do cliente na MESA (QR Code): canal `table` + vínculo com a mesa e
+    // snapshot do rótulo (preservado se a mesa for excluída). O pagamento nasce
+    // pendente — a conta é quitada na comanda do salão.
+    ...(tableTarget
+      ? {
+          service_channel: "table",
+          table_id: tableTarget.id,
+          table_label: tableTarget.label,
+          payment_status: "pendente",
+        }
+      : {}),
   };
 
   let { data: created, error: insertError } = await adminClient
@@ -1485,6 +1586,27 @@ export async function POST(request: Request) {
     .insert(orderPayload)
     .select("id")
     .single();
+
+  // Base sem a migração 20261202000001: o pedido do cliente continua sendo
+  // gravado como retirada (sem taxa/endereço), apenas sem o vínculo da mesa —
+  // o histórico fica no Kanban e a mesa pode ser aberta pela comanda do painel.
+  if (
+    insertError &&
+    /service_channel|table_id|table_label/i.test(insertError.message ?? "") &&
+    /does not exist|could not find|schema cache/i.test(
+      insertError.message ?? ""
+    )
+  ) {
+    const retryPayload = { ...orderPayload };
+    delete retryPayload.service_channel;
+    delete retryPayload.table_id;
+    delete retryPayload.table_label;
+    ({ data: created, error: insertError } = await adminClient
+      .from("orders")
+      .insert(retryPayload)
+      .select("id")
+      .single());
+  }
 
   // Base sem a migração 20261113000001: grava o pedido sem a modalidade — o
   // painel volta a inferir entrega/retirada pela presença de endereço.
@@ -1654,6 +1776,34 @@ export async function POST(request: Request) {
     );
   }
 
+  // ---- Sessão da MESA (pedido feito pelo QR Code) --------------------------
+  // O pedido do cliente abre (ou reforça) a sessão da mesa: `status = ocupada`
+  // e `session_started_at` apontando para o `created_at` do PRÓPRIO pedido
+  // (relógio do banco). É esse marco que a comanda usa para somar até os
+  // pedidos já entregues da sessão (`lib/tableSession.ts`).
+  //
+  // Best-effort: uma falha aqui não desfaz o pedido (ele já está gravado e
+  // aparece no Kanban); apenas a mesa continua como estava até o próximo
+  // lançamento/comanda.
+  if (tableTarget) {
+    const sessionStartedAt =
+      tableTarget.session_started_at ??
+      (await readOrderCreatedAt(adminClient, created.id)) ??
+      new Date().toISOString();
+
+    const { error: tableUpdateError } = await adminClient
+      .from("restaurant_tables")
+      .update({ status: "ocupada", session_started_at: sessionStartedAt })
+      .eq("id", tableTarget.id);
+
+    if (tableUpdateError) {
+      console.error(
+        `[orders] Falha ao ocupar a mesa ${tableTarget.label} (${tableTarget.id}) após o pedido ${created.id}:`,
+        tableUpdateError.message
+      );
+    }
+  }
+
   // Resgate de fidelidade: os pontos só são debitados com o pedido já gravado
   // (a função SQL é idempotente por pedido). Se o saldo mudou entre a validação
   // acima e este ponto (corrida), o pedido é removido e o cliente recebe um
@@ -1799,7 +1949,8 @@ export async function POST(request: Request) {
         card_type: cardTypeValue,
         card_brand: cardBrandValue,
         change_for: changeForValue,
-        notes: notesValue,
+        // Mesa do QR Code: a mensagem da loja ganha "Pedido na Mesa 04".
+        notes: storeMessageNotes,
         // Modalidade explícita: pedidos de retirada não têm endereço e a
         // mensagem da loja destaca "Retirada no balcão".
         delivery_type: orderType,
@@ -1853,7 +2004,8 @@ export async function POST(request: Request) {
       cardType: cardTypeValue,
       cardBrand: cardBrandValue,
       changeFor: changeForValue,
-      notes: notesValue,
+      // Mesa do QR Code: o resumo no WhatsApp da loja também cita a mesa.
+      notes: storeMessageNotes,
       // Modalidade explícita (sobrepõe a inferência por endereço).
       deliveryType: orderType,
       estimatedDeliveryTime,
@@ -1875,6 +2027,13 @@ export async function POST(request: Request) {
         status: "pendente",
         /** `entrega` ou `retirada` (modalidade escolhida no checkout). */
         delivery_type: orderType,
+        /**
+         * Canal de atendimento: `table` quando o pedido veio do QR Code da mesa
+         * (null nos pedidos de delivery/retirada do cardápio).
+         */
+        service_channel: tableTarget ? "table" : null,
+        /** Rótulo da mesa do pedido (snapshot), null fora do canal de mesa. */
+        table_label: tableTarget?.label ?? null,
         /** Forma escolhida (inclui `pix_direto`). */
         payment_method: paymentMethod,
         /** Bandeira do vale na entrega (null nas demais formas). */

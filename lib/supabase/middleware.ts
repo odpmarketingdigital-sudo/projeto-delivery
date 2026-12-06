@@ -319,6 +319,11 @@ export async function updateSession(request: NextRequest) {
    *    `/painel/garcom`) volta para as mesas com 307;
    *  - escritas de API fora de `/api/tables*` e `/api/waiter*` respondem 403
    *    (cardápio, configurações, assinatura e dados da loja ficam travados).
+   *    Exceção: as escritas PÚBLICAS do cardápio (`POST /api/orders` e as
+   *    confirmações do cliente em `/api/orders/cancel|received`) seguem
+   *    liberadas — pedir pelo QR da mesa não é operação de painel, e sem isso o
+   *    próprio garçom (ou o dono logado) não conseguiria enviar o pedido da
+   *    mesa.
    *
    * A checagem precisa acontecer no servidor: a navegação client-side não passa
    * pelo middleware de novo. O <PainelGuard> repete a regra apenas para evitar

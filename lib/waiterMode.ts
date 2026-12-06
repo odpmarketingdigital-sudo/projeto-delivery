@@ -8,7 +8,9 @@
  *
  *  - `lib/supabase/middleware.ts` devolve 307 para `/painel/mesas` em qualquer
  *    outra rota do painel e 403 nas escritas de API fora do salão (o servidor é
- *    a fonte da verdade — a UI é só conveniência);
+ *    a fonte da verdade — a UI é só conveniência). As escritas PÚBLICAS do
+ *    cardápio (`POST /api/orders` e as confirmações do cliente) continuam
+ *    liberadas: o garçom também precisa conseguir pedir pelo QR da mesa;
  *  - `app/painel/PainelGuard.tsx` repete a checagem no cliente (navegação
  *    instantânea não passa pelo middleware de novo);
  *  - `app/painel/components/PanelShell.tsx` esconde os itens do menu.
@@ -63,6 +65,46 @@ const WAITER_PANEL_PATHS = [WAITER_HOME_PATH, WAITER_GATE_PATH] as const;
  */
 const WAITER_API_PREFIXES = ["/api/tables", "/api/waiter"] as const;
 
+/**
+ * Escritas de API PÚBLICAS (lado do cliente) liberadas mesmo no modo garçom.
+ *
+ * O modo garçom restringe a OPERAÇÃO do painel — cardápio, configurações,
+ * assinatura e dados da loja. As rotas abaixo são do cardápio público e não
+ * dependem de sessão da loja (qualquer visitante pode chamá-las):
+ *
+ *  - `POST /api/orders` — criação do pedido pelo cliente. É o mesmo endpoint do
+ *    checkout e do **modo mesa** (`?mesa=CODIGO`, ver `CartDrawer`). Sem esta
+ *    exceção, abrir o QR da mesa no mesmo navegador em que o painel está em modo
+ *    garçom devolvia 403 e o pedido nunca chegava à cozinha.
+ *  - `POST /api/orders/cancel` e `POST /api/orders/received` — ações do cliente
+ *    na tela de acompanhamento (o `id` do pedido funciona como token e o
+ *    telefone é conferido pela própria rota).
+ *
+ * A lista é exata (método + caminho), e NÃO um prefixo: `PUT /api/orders`
+ * (aceitar, mudar status e cancelar pelo painel) continua bloqueado, junto do
+ * restante das escritas administrativas.
+ */
+const WAITER_PUBLIC_WRITE_ROUTES = [
+  { method: "POST", path: "/api/orders" },
+  { method: "POST", path: "/api/orders/cancel" },
+  { method: "POST", path: "/api/orders/received" },
+] as const;
+
+/** Remove a barra final do caminho (`/api/orders/` → `/api/orders`). */
+function normalizeApiPath(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith("/")
+    ? pathname.replace(/\/+$/, "")
+    : pathname;
+}
+
+/** `true` quando é uma escrita pública do cardápio (ver lista acima). */
+function isPublicCustomerWrite(pathname: string, method: string): boolean {
+  const normalizedPath = normalizeApiPath(pathname);
+  return WAITER_PUBLIC_WRITE_ROUTES.some(
+    (route) => route.method === method && route.path === normalizedPath
+  );
+}
+
 /** `true` quando o cookie informado marca a sessão de garçom. */
 export function isWaiterModeActive(value: string | null | undefined): boolean {
   return value === WAITER_MODE_COOKIE_VALUE;
@@ -100,8 +142,10 @@ export function isWaiterAllowedPanelPath(pathname: string): boolean {
  * `true` quando a requisição de API pode seguir no modo garçom.
  *
  * Leitura é sempre liberada; escrita (`POST`/`PUT`/`PATCH`/`DELETE`) só nas
- * rotas do salão. Configurações, cardápio, assinatura e dados da loja ficam
- * bloqueados até o dono sair do modo com o PIN.
+ * rotas do salão e nas ações públicas do cardápio (`POST /api/orders` e as
+ * confirmações do cliente). Configurações, cardápio, assinatura, dados da loja
+ * e a mudança de status pelo painel (`PUT /api/orders`) ficam bloqueados até o
+ * dono sair do modo com o PIN.
  */
 export function isWaiterAllowedApiRequest(
   pathname: string,
@@ -111,6 +155,10 @@ export function isWaiterAllowedApiRequest(
   const isRead =
     normalized === "GET" || normalized === "HEAD" || normalized === "OPTIONS";
   if (isRead) return true;
+
+  // Pedido feito pelo cliente no cardápio público (entrega, retirada ou mesa):
+  // não é operação de painel, então o modo garçom não deve barrar.
+  if (isPublicCustomerWrite(pathname, normalized)) return true;
 
   return WAITER_API_PREFIXES.some((prefix) =>
     matchesPrefix(pathname, prefix)

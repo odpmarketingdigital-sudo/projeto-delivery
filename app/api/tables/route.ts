@@ -7,6 +7,7 @@ import {
   resolveMenuEstablishment,
 } from "@/lib/supabase/menuGuard";
 import { normalizeInStorePaymentMethod } from "@/lib/paymentLabels";
+import { generateTablePublicCode } from "@/lib/tableOrder";
 import {
   IN_PROGRESS_ORDER_STATUSES,
   belongsToTableSession,
@@ -72,6 +73,22 @@ function isMissingSchemaError(message: string): boolean {
 /** `true` quando o erro é de rótulo duplicado (índice único por loja). */
 function isDuplicateLabel(error: { code?: string } | null | undefined): boolean {
   return error?.code === "23505";
+}
+
+/**
+ * `true` quando o erro é da coluna `public_code` (migração 20261203000001
+ * pendente). Nesse caso a mesa é criada sem o código do QR e o link cai para o
+ * `id` até a migração ser executada.
+ */
+function isMissingPublicCodeColumn(message: string): boolean {
+  return /public_code/i.test(message) && isMissingSchemaError(message);
+}
+
+/** `true` quando o 23505 é do código público sorteado (colisão improvável). */
+function isDuplicatePublicCode(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  return error?.code === "23505" && /public_code/i.test(error.message ?? "");
 }
 
 /** Próxima ordem de exibição (maior `sort_order` atual + 1). */
@@ -453,17 +470,36 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: created, error: insertError } = await adminClient
-      .from("restaurant_tables")
-      .insert(
-        rows.map((row) => ({
-          establishment_id: establishmentId,
-          label: row.label,
-          sort_order: row.sort_order,
-          status: "livre" as const,
-        }))
-      )
-      .select("*");
+    /**
+     * Payload das mesas geradas. `public_code` é o código do QR Code impresso na
+     * mesa (`/<slug>?mesa=CODIGO`); sem ele (base sem a migração) a mesa nasce
+     * sem código e o link cai para o `id`.
+     */
+    const buildRows = (withPublicCode: boolean) =>
+      rows.map((row) => ({
+        establishment_id: establishmentId,
+        label: row.label,
+        sort_order: row.sort_order,
+        status: "livre" as const,
+        ...(withPublicCode ? { public_code: generateTablePublicCode() } : {}),
+      }));
+
+    const insertRows = (withPublicCode: boolean) =>
+      adminClient
+        .from("restaurant_tables")
+        .insert(buildRows(withPublicCode))
+        .select("*");
+
+    let { data: created, error: insertError } = await insertRows(true);
+
+    // Base sem a migração 20261203000001: gera as mesas sem o código do QR.
+    if (insertError && isMissingPublicCodeColumn(insertError.message ?? "")) {
+      ({ data: created, error: insertError } = await insertRows(false));
+    } else if (isDuplicatePublicCode(insertError)) {
+      // Colisão do código sorteado (improvável): uma nova tentativa com códigos
+      // novos evita devolver erro para o lojista.
+      ({ data: created, error: insertError } = await insertRows(true));
+    }
 
     if (insertError) {
       if (isMissingSchemaError(insertError.message ?? "")) {
@@ -495,16 +531,31 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: created, error: insertError } = await adminClient
-    .from("restaurant_tables")
-    .insert({
-      establishment_id: establishmentId,
-      label,
-      sort_order: nextOrder,
-      status: "livre",
-    })
-    .select("*")
-    .single();
+  /** Insere a mesa; `withPublicCode=false` cobre bases sem a migração do QR. */
+  const insertTable = (withPublicCode: boolean) =>
+    adminClient
+      .from("restaurant_tables")
+      .insert({
+        establishment_id: establishmentId,
+        label,
+        sort_order: nextOrder,
+        status: "livre",
+        // Código do QR Code impresso na mesa (migração 20261203000001).
+        ...(withPublicCode ? { public_code: generateTablePublicCode() } : {}),
+      })
+      .select("*")
+      .single();
+
+  let { data: created, error: insertError } = await insertTable(true);
+
+  // Base sem a migração 20261203000001: cria a mesa sem o código (o QR/link cai
+  // para o `id` da mesa até a migração ser executada).
+  if (insertError && isMissingPublicCodeColumn(insertError.message ?? "")) {
+    ({ data: created, error: insertError } = await insertTable(false));
+  } else if (isDuplicatePublicCode(insertError)) {
+    // Colisão do código sorteado (improvável): nova tentativa com outro código.
+    ({ data: created, error: insertError } = await insertTable(true));
+  }
 
   if (insertError) {
     if (isMissingSchemaError(insertError.message ?? "")) {

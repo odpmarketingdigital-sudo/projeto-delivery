@@ -141,6 +141,12 @@ export interface RestaurantTable {
   label: string;
   /** Ordem de exibição no salão. */
   sort_order: number;
+  /**
+   * Código público da mesa usado no QR Code impresso no salão
+   * (`/<slug>?mesa=CODIGO`, migração 20261203000001). `null`/ausente em bases
+   * que ainda não rodaram a migração — nesse caso o painel usa o `id`.
+   */
+  public_code?: string | null;
   status: RestaurantTableStatus;
   /** Início da ocupação atual (null quando a mesa está livre). */
   session_started_at: string | null;
@@ -202,6 +208,52 @@ export interface TableSession {
   /** `open_total - paid_total` — o que falta receber para liberar a mesa. */
   unpaid_total: number;
   orders: TableSessionOrder[];
+}
+
+/**
+ * Item de um pedido da comanda PÚBLICA da mesa
+ * (`GET /api/tables/public/orders`).
+ *
+ * É o subconjunto de `orders.items` que o cliente pode ver no celular: nome do
+ * item (já com o rótulo do meio a meio), quantidade, total da linha e os nomes
+ * dos adicionais escolhidos. Preços unitários e ids internos ficam de fora.
+ */
+export interface PublicTableOrderItem {
+  name: string;
+  quantity: number;
+  line_total: number;
+  /** Nomes dos adicionais escolhidos (vazio quando o item não tem adicionais). */
+  addons: string[];
+  /** Observação do item (ex.: "sem cebola"), quando houver. */
+  notes: string | null;
+}
+
+/**
+ * Pedido lançado na mesa no resumo PÚBLICO da comanda.
+ *
+ * Somente leitura: o cliente acompanha o que já pediu e em que etapa está. Nada
+ * de nome/telefone/endereço de outros clientes, pagamento ou ids de produto.
+ */
+export interface PublicTableOrder {
+  id: string;
+  status: OrderStatus;
+  created_at: string;
+  total: number;
+  items: PublicTableOrderItem[];
+}
+
+/**
+ * Resumo público do consumo da mesa (`GET /api/tables/public/orders`).
+ *
+ * Segue a mesma regra da comanda do salão (`lib/tableSession.ts`): pedidos em
+ * produção + os já entregues desta sessão, nunca os cancelados.
+ */
+export interface PublicTableOrdersSummary {
+  orders: PublicTableOrder[];
+  /** Consumo acumulado da sessão em R$ (soma dos pedidos listados). */
+  total: number;
+  /** Quantidade de pedidos na comanda (atalho para o cabeçalho do resumo). */
+  orders_count: number;
 }
 
 /** Normaliza o status da mesa (retorna `null` para valores desconhecidos). */

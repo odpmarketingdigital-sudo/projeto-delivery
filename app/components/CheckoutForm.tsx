@@ -59,6 +59,7 @@ import {
 import { WhatsAppSendHint } from "@/app/components/WhatsAppSendHint";
 import { AddressAutocomplete } from "@/app/components/AddressAutocomplete";
 import { useIsMounted } from "@/app/components/useIsMounted";
+import { usePublicTable } from "@/app/components/usePublicTable";
 import { PixDirectDialog } from "@/app/components/PixDirectDialog";
 import {
   buildPixBrCode,
@@ -425,6 +426,21 @@ export function CheckoutForm({ slug }: { slug?: string }) {
    */
   const isPickup = orderType === "retirada";
 
+  /**
+   * Pedido na MESA (QR Code impresso no salão).
+   *
+   * A mesa vem validada de `GET /api/tables/public` (código da URL do QR ou o
+   * memorizado na sessão do navegador). Com mesa o checkout:
+   *  - não pede endereço nem cobra taxa (`noDelivery`);
+   *  - esconde a escolha entrega/retirada (o pedido é servido no salão);
+   *  - envia `table_code` para a API gravar o pedido no canal `table`, dentro da
+   *    comanda/sessão da mesa (e aparecer no Kanban).
+   */
+  const { table: publicTable } = usePublicTable(slug);
+  const isTableOrder = publicTable != null;
+  /** Sem endereço/taxa: retirada no balcão OU pedido na mesa. */
+  const noDelivery = isPickup || isTableOrder;
+
   const [form, setForm] = useState<DeliveryForm>(() => {
     // Pré-preenchimento com os dados salvos na sessão do navegador:
     //  - perfil do cliente (último pedido): nome, telefone e endereço;
@@ -685,10 +701,12 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     // Ordem: Pix para pagar agora (só quando a loja oferece o recurso) e depois
     // as formas presenciais — cartão, dinheiro e Pix na entrega (o vale-refeição,
     // quando a loja aceita, fecha a lista). Na retirada o pagamento acontece no
-    // balcão, então o subtítulo acompanha ("Pagamento na retirada").
-    const presencialHint = isPickup
-      ? "Pagamento na retirada"
-      : "Pagamento na entrega";
+    // balcão e, no pedido de mesa, na comanda — o subtítulo acompanha.
+    const presencialHint = isTableOrder
+      ? "Pagamento na mesa"
+      : isPickup
+        ? "Pagamento na retirada"
+        : "Pagamento na entrega";
 
     const options: PaymentOption[] = pixDirectAvailable ? [PIX_DIRECT_OPTION] : [];
     options.push(
@@ -699,17 +717,19 @@ export function CheckoutForm({ slug }: { slug?: string }) {
 
     if (mealVoucherAvailable) {
       options.push(
-        isPickup
+        noDelivery
           ? {
               ...MEAL_VOUCHER_OPTION,
-              hint: "Pague na retirada com o cartão de vale",
+              hint: isTableOrder
+                ? "Pague na mesa com o cartão de vale"
+                : "Pague na retirada com o cartão de vale",
             }
           : MEAL_VOUCHER_OPTION
       );
     }
 
     return options;
-  }, [mealVoucherAvailable, pixDirectAvailable, isPickup]);
+  }, [mealVoucherAvailable, pixDirectAvailable, isPickup, isTableOrder, noDelivery]);
   // A loja desligou o Pix Direto com o checkout aberto: limpa a seleção.
   if (payment === PIX_DIRECT_PAYMENT_METHOD && establishment && !pixDirectAvailable) {
     setPayment("");
@@ -906,7 +926,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   const quoteEstablishmentId = establishment?.id ?? establishmentId;
   const deliveryNeedsGeo = Boolean(
     establishment &&
-      !isPickup &&
+      !noDelivery &&
       (establishment.delivery_type === "distance" ||
         establishment.max_delivery_radius_km != null)
   );
@@ -1128,13 +1148,13 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     cepDigits != null && (currentCepLookup == null || currentCepLookup.loading);
 
   // Taxa exibida: cotação do servidor ou fallback local (modelo fixo).
-  // Retirada no balcão: não há entrega, então a taxa é sempre zero.
+  // Retirada no balcão e pedido na mesa: não há entrega, taxa sempre zero.
   const fixedDeliveryFee = Number(establishment?.delivery_fee ?? 0) || 0;
-  const deliveryFee = isPickup
+  const deliveryFee = noDelivery
     ? 0
     : deliveryQuote?.fee ?? fixedDeliveryFee;
   const deliveryFeeKnown =
-    isPickup ||
+    noDelivery ||
     deliveryQuote != null ||
     establishment?.delivery_type !== "distance";
   const deliveryDistanceKm =
@@ -1145,7 +1165,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   const deliveryDurationLabel = formatTravelDuration(
     deliveryQuote?.duration_minutes ?? null
   );
-  const deliveryOutOfRange = !isPickup && deliveryQuote?.within_radius === false;
+  const deliveryOutOfRange = !noDelivery && deliveryQuote?.within_radius === false;
   const deliveryOutOfRangeMessage = deliveryOutOfRange
     ? deliveryDistanceKm != null
       ? `Não entregamos nesta localização. Endereço a ${formatKm(
@@ -1156,7 +1176,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
           : ".")
       : "Não entregamos nesta localização: endereço fora da área de entrega."
     : null;
-  const deliveryAddressError = isPickup
+  const deliveryAddressError = noDelivery
     ? null
     : errors.cep ??
       deliveryQuoteError ??
@@ -1440,6 +1460,27 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       normalizeEstimatedDeliveryWindow(establishment)
     ).trim() || DEFAULT_ESTIMATED_DELIVERY_LABEL;
 
+  /**
+   * Rótulo da previsão conforme a modalidade: na mesa o tempo é de **preparo**
+   * (o garçom leva até a mesa), na retirada é o tempo para buscar no balcão e,
+   * no delivery, a janela de entrega.
+   */
+  const estimateLabel = isTableOrder
+    ? "Previsão de preparo"
+    : isPickup
+      ? "Previsão de retirada"
+      : "Previsão de entrega";
+
+  /**
+   * Onde o pagamento presencial acontece — textos do checkout:
+   * "na mesa" (QR Code), "na retirada" (balcão) ou "na entrega".
+   */
+  const paymentPlace = isTableOrder
+    ? "na mesa"
+    : isPickup
+      ? "na retirada"
+      : "na entrega";
+
   // Destino de retorno: com slug volta à vitrine da loja; sem slug, à raiz.
   const backHref = slug ? `/${slug}` : "/";
 
@@ -1628,9 +1669,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
       next.documento = "CPF/CNPJ inválido.";
     }
 
-    // Endereço e cotação: só na modalidade de entrega. Na retirada o cliente
-    // informa apenas nome e telefone (o pedido é retirado no balcão).
-    if (!isPickup) {
+    // Endereço e cotação: só na modalidade de entrega. Na retirada e no pedido
+    // de mesa o cliente informa apenas nome e telefone.
+    if (!noDelivery) {
       if (!form.rua.trim()) next.rua = "Informe a rua.";
       if (!form.numero.trim()) next.numero = "Informe o número.";
       if (!form.bairro.trim()) next.bairro = "Informe o bairro.";
@@ -1667,9 +1708,11 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     ) {
       // Vale na entrega: a bandeira é obrigatória (o entregador precisa saber
       // qual maquininha levar). A API revalida contra a lista da loja.
-      next.pagamento = isPickup
-        ? "Selecione a bandeira do vale-refeição que será usado na retirada."
-        : "Selecione a bandeira do vale-refeição que será usado na entrega.";
+      next.pagamento = isTableOrder
+        ? "Selecione a bandeira do vale-refeição que será usado na mesa."
+        : isPickup
+          ? "Selecione a bandeira do vale-refeição que será usado na retirada."
+          : "Selecione a bandeira do vale-refeição que será usado na entrega.";
     } else if (payment === "cartao" && cardBrandsConfigured) {
       // Cartão na entrega com bandeiras cadastradas: o entregador precisa saber
       // a modalidade/bandeira antes de sair. A API revalida a escolha contra as
@@ -1912,8 +1955,10 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     ) {
       setSubmitError(
         appliedCoupon.discount_type === "free_shipping"
-          ? isPickup
-            ? "Este cupom de frete grátis não se aplica a pedidos de retirada."
+          ? noDelivery
+            ? isTableOrder
+              ? "Este cupom de frete grátis não se aplica a pedidos na mesa."
+              : "Este cupom de frete grátis não se aplica a pedidos de retirada."
             : "O frete deste pedido já é grátis — remova o cupom para continuar."
           : "Este cupom não gera desconto para este pedido."
       );
@@ -1939,11 +1984,12 @@ export function CheckoutForm({ slug }: { slug?: string }) {
     // Salva/atualiza o perfil do cliente de forma silenciosa antes de enviar,
     // para que o próximo checkout já venha pré-preenchido (reconhecimento).
     //
-    // Na retirada o cliente pode não ter endereço no formulário: preserva o
-    // endereço já salvo no perfil para não "apagar" os dados de entrega dele.
+    // Na retirada/pedido de mesa o cliente pode não ter endereço no formulário:
+    // preserva o endereço já salvo no perfil para não "apagar" os dados de
+    // entrega dele.
     const savedProfile = getCustomerProfile();
     const profileAddress =
-      isPickup && savedProfile
+      noDelivery && savedProfile
         ? {
             ...(savedProfile.cep ? { cep: savedProfile.cep } : {}),
             street: savedProfile.street,
@@ -2000,26 +2046,31 @@ export function CheckoutForm({ slug }: { slug?: string }) {
           establishment_id: establishmentIdToSend,
           slug: slug,
           // Modalidade de atendimento: `retirada` dispensa endereço e taxa de
-          // entrega no servidor (a taxa nunca vem do navegador).
-          order_type: orderType,
+          // entrega no servidor (a taxa nunca vem do navegador). No pedido de
+          // mesa também vai `retirada` — o que muda é o `table_code` abaixo,
+          // que faz a API gravar o pedido na comanda da mesa.
+          order_type: isTableOrder ? "retirada" : orderType,
+          // Mesa do QR Code: a API revalida o código contra a loja e grava
+          // `service_channel = "table"` + `table_id`/`table_label`.
+          ...(isTableOrder ? { table_code: publicTable.code } : {}),
           customer: {
             name: form.nome.trim(),
             phone: form.telefone.trim(),
             // CPF/CNPJ do cliente (opcional) — gravado em
             // `orders.customer_document` para o comprovante da loja.
             document: form.documento.replace(/\D/g, "") || undefined,
-            cep: isPickup ? undefined : cepDigits ?? undefined,
-            street: isPickup ? "" : form.rua.trim(),
-            number: isPickup ? "" : form.numero.trim(),
-            neighborhood: isPickup ? "" : form.bairro.trim(),
-            city: isPickup ? undefined : form.cidade.trim() || undefined,
-            complement: isPickup ? "" : form.complemento.trim(),
-            reference: isPickup ? "" : form.referencia.trim(),
+            cep: noDelivery ? undefined : cepDigits ?? undefined,
+            street: noDelivery ? "" : form.rua.trim(),
+            number: noDelivery ? "" : form.numero.trim(),
+            neighborhood: noDelivery ? "" : form.bairro.trim(),
+            city: noDelivery ? undefined : form.cidade.trim() || undefined,
+            complement: noDelivery ? "" : form.complemento.trim(),
+            reference: noDelivery ? "" : form.referencia.trim(),
             // Coordenadas do Places: o servidor usa direto na rota (a taxa é
             // sempre recalculada lá, nunca aceita do navegador).
-            latitude: isPickup ? undefined : activeDeliveryPoint?.latitude,
-            longitude: isPickup ? undefined : activeDeliveryPoint?.longitude,
-            place_id: isPickup
+            latitude: noDelivery ? undefined : activeDeliveryPoint?.latitude,
+            longitude: noDelivery ? undefined : activeDeliveryPoint?.longitude,
+            place_id: noDelivery
               ? undefined
               : activeDeliveryPoint?.placeId ?? undefined,
           },
@@ -2228,12 +2279,15 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               Pedido confirmado!
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-gray-500 dark:text-gray-400">
-              Recebemos o seu pedido e a cozinha já começou a preparar. Você
-              receberá as atualizações no WhatsApp informado.
+              {isTableOrder
+                ? `Recebemos o seu pedido e a cozinha já começou a preparar. Ele será servido na ${
+                    publicTable?.label ?? "sua mesa"
+                  } — acompanhe o status por aqui.`
+                : "Recebemos o seu pedido e a cozinha já começou a preparar. Você receberá as atualizações no WhatsApp informado."}
             </p>
             <div className="mt-6 rounded-xl bg-gray-50 p-4 dark:bg-gray-900/60">
               <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">
-                {isPickup ? "Previsão de retirada" : "Previsão de entrega"}
+                {estimateLabel}
               </p>
               <p className="mt-1 text-lg font-bold tabular-nums text-gray-900 dark:text-white">
                 {confirmedSummary?.estimatedDeliveryTime ??
@@ -2423,6 +2477,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
         };
       }),
       deliveryCep: deliveryCep || null,
+      // Mesa/retirada: a mensagem avisa que o atendimento é no salão.
+      deliveryType: noDelivery ? "retirada" : orderType,
+      notes: isTableOrder ? `Pedido na ${publicTable?.label ?? "mesa"}` : null,
     });
 
     return (
@@ -2579,6 +2636,28 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                 recebendo pedidos.
                 {nextOpeningLabel ? ` Abrimos ${nextOpeningLabel}.` : ""}
               </p>
+            </div>
+          )}
+
+          {/* Mesa do QR Code: o cliente confirma que o pedido é para a mesa. */}
+          {isTableOrder && (
+            <div
+              role="status"
+              className="flex items-start gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 dark:border-teal-500/30 dark:bg-teal-500/10"
+            >
+              <span aria-hidden="true" className="mt-0.5 text-lg leading-none">
+                🍽️
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-teal-800 dark:text-teal-200">
+                  Você está na {publicTable?.label ?? "mesa"}
+                </p>
+                <p className="mt-0.5 text-xs leading-relaxed text-teal-700 dark:text-teal-300">
+                  O pedido vai direto para a cozinha e é servido na sua mesa, sem
+                  taxa de entrega. O pagamento é acertado na comanda com o
+                  atendente.
+                </p>
+              </div>
             </div>
           )}
 
@@ -2955,7 +3034,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               </div>
               <div className="flex items-center justify-between text-gray-500 dark:text-gray-400">
                 <dt>
-                  {isPickup ? (
+                  {isTableOrder ? (
+                    publicTable?.label ?? "Pedido na mesa"
+                  ) : isPickup ? (
                     "Retirada no balcão"
                   ) : (
                     <>
@@ -2967,7 +3048,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                   )}
                 </dt>
                 <dd className="tabular-nums">
-                  {isPickup
+                  {noDelivery
                     ? "Sem taxa"
                     : isQuotingDelivery && !deliveryFeeKnown
                       ? "Calculando..."
@@ -2976,7 +3057,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                         : "A calcular"}
                 </dd>
               </div>
-              {!isPickup && deliveryQuote && deliveryQuote.warnings.length > 0 && (
+              {!noDelivery && deliveryQuote && deliveryQuote.warnings.length > 0 && (
                 <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
                   {deliveryQuote.warnings.join(" ")}
                 </p>
@@ -3050,7 +3131,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                 ⏱️
               </span>
               <p className="text-sm font-semibold text-gray-900 dark:text-white">
-                {isPickup ? "Previsão de retirada" : "Previsão de entrega"}:{" "}
+                {estimateLabel}:{" "}
                 <span className="font-bold text-yellow-700 dark:text-yellow-300">
                   {estimatedDeliveryLabel}
                 </span>
@@ -3058,7 +3139,29 @@ export function CheckoutForm({ slug }: { slug?: string }) {
             </div>
           </section>
 
-          {/* Seção 2: Modalidade de atendimento (entrega x retirada) */}
+          {/*
+            Seção 2: Modalidade de atendimento (entrega x retirada).
+            No pedido de mesa não há escolha — o bloco abaixo só confirma a mesa
+            (o QR Code já define o atendimento no salão).
+          */}
+          {isTableOrder ? (
+            <section
+              aria-labelledby="modalidade-title"
+              className="rounded-2xl border border-teal-200 bg-teal-50 p-4 dark:border-teal-500/30 dark:bg-teal-500/10 sm:p-5"
+            >
+              <h2
+                id="modalidade-title"
+                className="text-base font-bold text-teal-900 dark:text-teal-100"
+              >
+                Atendimento na mesa
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-teal-800 dark:text-teal-200">
+                Pedido para {publicTable?.label ?? "a mesa"} — sem taxa de
+                entrega e sem endereço. Para delivery ou retirada, volte ao
+                cardápio sem o QR Code da mesa.
+              </p>
+            </section>
+          ) : (
           <section
             aria-labelledby="modalidade-title"
             className="rounded-2xl border border-gray-200/70 bg-white p-4 shadow-sm dark:border-gray-700/60 dark:bg-gray-800/60 sm:p-5"
@@ -3118,8 +3221,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               </button>
             </div>
           </section>
+          )}
 
-          {/* Seção 3: Dados do cliente (entrega ou retirada) */}
+          {/* Seção 3: Dados do cliente (entrega, retirada ou mesa) */}
           <section
             aria-labelledby="entrega-title"
             className="rounded-2xl border border-gray-200/70 bg-white p-4 shadow-sm dark:border-gray-700/60 dark:bg-gray-800/60 sm:p-5"
@@ -3128,7 +3232,11 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               id="entrega-title"
               className="text-base font-bold text-gray-900 dark:text-white"
             >
-              {isPickup ? "Dados para Retirada" : "Dados de Entrega"}
+              {isTableOrder
+                ? "Dados do Pedido"
+                : isPickup
+                  ? "Dados para Retirada"
+                  : "Dados de Entrega"}
             </h2>
 
             <div className="mt-4 flex flex-col gap-4">
@@ -3202,6 +3310,19 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                 {errorText("documento")}
               </div>
 
+              {/* Mesa (QR Code): sem endereço — o pedido é servido no salão. */}
+              {isTableOrder && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-3 text-xs leading-relaxed text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
+                  <p className="font-bold">
+                    Pedido na {publicTable?.label ?? "mesa"}
+                  </p>
+                  <p className="mt-1">
+                    O atendente leva o pedido até a sua mesa — não é necessário
+                    informar endereço. O pagamento é acertado na comanda.
+                  </p>
+                </div>
+              )}
+
               {/* Retirada: sem endereço. Só nome, telefone e o aviso do balcão. */}
               {isPickup && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs leading-relaxed text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -3216,7 +3337,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
               )}
 
               {/* Endereço completo: exclusivo da modalidade de entrega. */}
-              {!isPickup && (
+              {!noDelivery && (
                 <>
               <div className="flex flex-col gap-4 sm:flex-row">
                 <div id="field-rua" className="flex-1">
@@ -3536,9 +3657,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                     {isActive && option.value === "cartao" && cardBrandsConfigured && (
                         <div id="field-cartao" className={PAYMENT_DETAILS_CLASS}>
                           <span className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300">
-                            {isPickup
-                              ? "Como você vai pagar o cartão na retirada?"
-                              : "Como você vai pagar o cartão na entrega?"}
+                            {`Como você vai pagar o cartão ${paymentPlace}?`}
                           </span>
                           <div
                             role="radiogroup"
@@ -3621,7 +3740,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                           )}
 
                           <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                            {isPickup ? (
+                            {isTableOrder ? (
+                              <>
+                                O pagamento é feito <strong>na mesa</strong>, na
+                                maquininha do atendente — nada é cobrado online
+                                pelo sistema. Chame o atendente quando quiser
+                                acertar a conta.
+                              </>
+                            ) : isPickup ? (
                               <>
                                 O pagamento é feito{" "}
                                 <strong>na retirada</strong>, na maquininha do
@@ -3677,7 +3803,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                     {isActive && option.value === "pix" && (
                       <div className={PAYMENT_DETAILS_CLASS}>
                         <p className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs leading-relaxed text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300">
-                          {isPickup ? (
+                          {isTableOrder ? (
+                            <>
+                              O Pix é feito <strong>na mesa</strong>, no momento
+                              de acertar a conta — nada é cobrado agora. Tenha o
+                              app do seu banco em mãos para transferir para a
+                              chave da loja.
+                            </>
+                          ) : isPickup ? (
                             <>
                               O Pix é feito <strong>no balcão</strong>, no
                               momento da retirada — nada é cobrado agora. Tenha
@@ -3712,9 +3845,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                             htmlFor="meal-voucher"
                             className="mb-1.5 block text-sm font-semibold text-gray-700 dark:text-gray-300"
                           >
-                            {isPickup
-                              ? "Qual bandeira do vale você vai usar na retirada?"
-                              : "Qual bandeira do vale você vai usar na entrega?"}
+                            {`Qual bandeira do vale você vai usar ${paymentPlace}?`}
                           </label>
                           <select
                             id="meal-voucher"
@@ -3740,7 +3871,14 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                             ))}
                           </select>
                           <p className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                            {isPickup ? (
+                            {isTableOrder ? (
+                              <>
+                                O pagamento é feito <strong>na mesa</strong>, na
+                                maquininha do atendente — nada é cobrado online
+                                pelo sistema. Tenha o cartão de vale em mãos
+                                quando chamar o atendente para fechar a conta.
+                              </>
+                            ) : isPickup ? (
                               <>
                                 O pagamento é feito{" "}
                                 <strong>na retirada</strong>, na maquininha do

@@ -8,6 +8,14 @@ import { useAuth } from "@/context/AuthContext";
 export interface EstablishmentOption {
   id: string;
   name: string;
+  /**
+   * Slug público da loja (cardápio `/<slug>`), migração 20261110000006.
+   *
+   * Usado para montar o link/QR Code das mesas (`/<slug>?mesa=CODIGO`).
+   * Ausente em bases muito antigas — nesse caso o painel de mesas avisa que o
+   * slug precisa ser cadastrado em Configurações.
+   */
+  slug?: string | null;
 }
 
 interface UseEstablishmentResult {
@@ -52,10 +60,27 @@ export function useEstablishment(): UseEstablishmentResult {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const { data, error: queryError } = await supabase
+    /**
+     * O `slug` (migração 20261110000006) é usado pelo QR Code das mesas
+     * (`/<slug>?mesa=CODIGO`). Em bases antigas a coluna pode não existir: nesse
+     * caso a lista volta sem o slug em vez de derrubar o seletor do painel.
+     */
+    const first = await supabase
       .from("establishments")
-      .select("id, name")
+      .select("id, name, slug")
       .order("name", { ascending: true });
+
+    let data: unknown = first.data;
+    let queryError: { message?: string } | null = first.error;
+
+    if (queryError && /slug/i.test(queryError.message ?? "")) {
+      const fallback = await supabase
+        .from("establishments")
+        .select("id, name")
+        .order("name", { ascending: true });
+      data = fallback.data;
+      queryError = fallback.error;
+    }
 
     if (queryError) {
       setEstablishments([]);
@@ -64,7 +89,7 @@ export function useEstablishment(): UseEstablishmentResult {
         "Não foi possível carregar os estabelecimentos. Verifique se a tabela establishments existe."
       );
     } else {
-      const list = (data as EstablishmentOption[]) ?? [];
+      const list = (data as EstablishmentOption[] | null) ?? [];
       setEstablishments(list);
       setSelectedId((prev) => {
         if (prev) return prev;

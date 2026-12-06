@@ -14,6 +14,8 @@ import {
   isDirectWhatsAppCheckoutEnabled,
 } from "@/lib/catalogOrder";
 import type { StorefrontInfo } from "@/lib/types";
+import type { PublicTable } from "@/lib/tableOrder";
+import { getCustomerProfile, saveCustomerProfile } from "@/lib/storage";
 import {
   describeMinOrderShortfall,
   normalizeMinOrderValue,
@@ -78,6 +80,20 @@ interface CartDrawerProps {
   establishment: StorefrontInfo | null;
   storeClosed?: boolean;
   nextOpeningLabel?: string | null;
+  /**
+   * Mesa validada do QR Code impresso no salão (`/<slug>?mesa=CODIGO`).
+   *
+   * Com mesa, a sacola não pede endereço nem cota entrega: o botão principal
+   * ("Fazer pedido") grava o pedido direto na comanda da mesa
+   * (`POST /api/orders` com `table_code`) — sem checkout, pagamento online ou
+   * taxa — e a vitrine recarrega o resumo "Pedidos da mesa".
+   */
+  table?: PublicTable | null;
+  /**
+   * Avisa a vitrine que o pedido da mesa foi aceito pela API (o resumo
+   * "Pedidos da mesa" é recarregado e o cliente vê o aviso de sucesso).
+   */
+  onTableOrderPlaced?: () => void;
 }
 
 const formatBRL = (value: number) =>
@@ -103,6 +119,8 @@ export function CartDrawer({
   establishment,
   storeClosed = false,
   nextOpeningLabel,
+  table = null,
+  onTableOrderPlaced,
 }: CartDrawerProps) {
   const router = useRouter();
   const {
@@ -114,6 +132,7 @@ export function CartDrawer({
     setDeliveryAddress,
     orderType,
     setOrderType,
+    clearCart,
   } = useCart();
 
   /**
@@ -122,6 +141,24 @@ export function CartDrawer({
    * checkout já marcada.
    */
   const isPickup = orderType === "retirada";
+  /**
+   * Pedido na MESA (QR Code da mesa): também dispensa endereço, cotação e taxa —
+   * a "entrega" é o próprio salão. O botão principal envia `table_code` direto em
+   * `POST /api/orders` (sem checkout) e a API grava o pedido no canal `table`,
+   * na comanda/sessão da mesa.
+   */
+  const isTableOrder = table != null;
+  /** Sem endereço/taxa: retirada no balcão OU pedido na mesa. */
+  const noDelivery = isPickup || isTableOrder;
+
+  // ---- Pedido direto na mesa -------------------------------------------------
+  // Nome na comanda: o único dado pedido ao cliente sentado na mesa. A API exige
+  // ao menos 3 caracteres (`POST /api/orders`); o telefone fica vazio.
+  const [tableCustomerName, setTableCustomerName] = useState("");
+  const [isSendingTableOrder, setIsSendingTableOrder] = useState(false);
+  const [tableOrderError, setTableOrderError] = useState<string | null>(null);
+  // Controle do pré-preenchimento a partir do perfil salvo (uma vez por visita).
+  const [isTableNamePrefilled, setIsTableNamePrefilled] = useState(false);
 
   // Texto do campo de endereço (o widget do Google escreve aqui; o valor só é
   // usado para exibição — quem manda na cotação são as coordenadas).
@@ -157,6 +194,20 @@ export function CartDrawer({
         placeId: deliveryAddress.placeId ?? null,
         label: label || "endereço salvo",
       });
+    }
+  }
+
+  /**
+   * Nome na comanda: reaproveita o perfil salvo no navegador (quem já pediu
+   * entrega não digita nada). O ajuste acontece durante o render — padrão
+   * recomendado pelo React para valores derivados do storage — e nunca
+   * sobrescreve o que o cliente já digitou nesta visita.
+   */
+  if (open && !isTableNamePrefilled) {
+    setIsTableNamePrefilled(true);
+    const savedName = getCustomerProfile()?.name?.trim() ?? "";
+    if (savedName) {
+      setTableCustomerName((current) => (current.trim() ? current : savedName));
     }
   }
 
@@ -218,7 +269,7 @@ export function CartDrawer({
     ? `${placePoint.latitude.toFixed(5)},${placePoint.longitude.toFixed(5)}`
     : "";
   const quoteKey =
-    establishmentId && needsCep && hasDestination
+    establishmentId && needsCep && hasDestination && !noDelivery
       ? `${establishmentId}:${pointKey}`
       : null;
 
@@ -308,7 +359,7 @@ export function CartDrawer({
   );
   // Na retirada não existe entrega: ignora a cotação (que pode ter sido feita
   // antes de o cliente trocar a modalidade) e cobra apenas o subtotal.
-  const deliveryOutOfRange = !isPickup && quote?.within_radius === false;
+  const deliveryOutOfRange = !noDelivery && quote?.within_radius === false;
   const deliveryOutOfRangeMessage = deliveryOutOfRange
     ? deliveryDistanceKm != null
       ? `Não entregamos nesta localização. Endereço a ${formatKm(
@@ -328,7 +379,7 @@ export function CartDrawer({
    * servidor geocodifica.
    */
   const quoteReady =
-    isPickup ||
+    noDelivery ||
     !needsCep ||
     !placesEnabled ||
     (quote != null && !quoteError && !isQuoting);
@@ -343,10 +394,13 @@ export function CartDrawer({
 
   // Pedido mínimo da loja (subtotal dos itens, SEM a taxa de entrega). Itens
   // "Sob Consulta" ficam de fora da regra: o valor é combinado com o atendente.
+  // Pedido de MESA também fica de fora: o mínimo é uma regra de entrega e no
+  // salão o cliente pede o que quiser (o servidor aplica a mesma exceção).
   const minOrderValue = normalizeMinOrderValue(establishment?.min_order_value);
-  const minOrderMessage = hasPriceOnRequest
-    ? null
-    : describeMinOrderShortfall(minOrderValue, subtotal);
+  const minOrderMessage =
+    hasPriceOnRequest || isTableOrder
+      ? null
+      : describeMinOrderShortfall(minOrderValue, subtotal);
   const minOrderBlocked = minOrderMessage != null;
 
   const canCheckout =
@@ -366,13 +420,25 @@ export function CartDrawer({
     !minOrderBlocked;
   const canSubmit = directWhatsAppCheckout ? canSendDirect : canCheckout;
 
-  const feeLabel = isPickup
-    ? "Retirada no balcão"
+  // Pedido direto na mesa: itens + loja aberta + nome na comanda. Sem frete,
+  // sem cotação e sem forma de pagamento escolhida no navegador.
+  const trimmedTableName = tableCustomerName.trim();
+  const canSendTableOrder =
+    establishment != null &&
+    itemCount > 0 &&
+    !storeClosed &&
+    trimmedTableName.length >= 3 &&
+    !isSendingTableOrder;
+
+  const feeLabel = noDelivery
+    ? isTableOrder
+      ? `Pedido na ${table.label}`
+      : "Retirada no balcão"
     : deliveryDistanceKm != null
       ? `Entrega (${formatKm(deliveryDistanceKm)} km)`
       : "Entrega";
 
-  const feeDisplay = isPickup
+  const feeDisplay = noDelivery
     ? "Sem taxa"
     : deliveryFee != null
       ? formatBRL(deliveryFee)
@@ -380,7 +446,7 @@ export function CartDrawer({
         ? "Calculando..."
         : "A calcular";
 
-  const totalDisplay = isPickup
+  const totalDisplay = noDelivery
     ? formatBRL(subtotal)
     : deliveryFee != null
       ? formatBRL(subtotal + deliveryFee)
@@ -389,7 +455,7 @@ export function CartDrawer({
   let checkoutHint: string | null = null;
   if (!establishment) {
     checkoutHint = "Carregando informações da loja...";
-  } else if (isPickup) {
+  } else if (noDelivery) {
     checkoutHint = null;
   } else if (deliveryOutOfRange) {
     checkoutHint =
@@ -490,10 +556,102 @@ export function CartDrawer({
     setQuoteAttempt((attempt) => attempt + 1);
   };
 
+  /**
+   * Entrega/retirada: abre o checkout, onde endereço e pagamento são
+   * confirmados. Pedido de mesa não passa por aqui (ver `handleTableOrder`).
+   */
   const handleCheckout = () => {
     if (!canCheckout) return;
     onClose();
     router.push(slug ? `/${slug}/checkout` : "/checkout");
+  };
+
+  /**
+   * Pedido na MESA: grava direto na comanda (`POST /api/orders` com
+   * `table_code`). Sem endereço, sem cotação, sem cupom e sem pagamento: a API
+   * revalida a mesa e precifica os itens no servidor; a conta é fechada com o
+   * atendente. Em caso de sucesso a sacola é esvaziada e a vitrine recarrega o
+   * resumo "Pedidos da mesa".
+   */
+  const handleTableOrder = async () => {
+    if (!isTableOrder || !canSendTableOrder || !establishment) return;
+
+    setTableOrderError(null);
+    setIsSendingTableOrder(true);
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(slug ? { "X-Establishment-Slug": slug } : {}),
+        },
+        body: JSON.stringify({
+          establishment_id: establishment.id,
+          slug,
+          // Mesa: a modalidade logística é sempre `retirada` (servido no salão).
+          order_type: "retirada",
+          // A API revalida o código contra a loja e grava
+          // `service_channel = "table"` + `table_id`/`table_label`.
+          table_code: table.code,
+          customer: { name: trimmedTableName, phone: "" },
+          // Pagamento acertado na comanda: `dinheiro` é o padrão do salão e o
+          // painel troca a forma no fechamento da conta (`IN_STORE_PAYMENT_OPTIONS`).
+          payment_method: "dinheiro",
+          items: cartItems.map((item) => {
+            const unit =
+              item.unitPrice ??
+              (item.basePrice ?? 0) +
+                (item.selectedOptions ?? []).reduce(
+                  (sum, option) => sum + option.price,
+                  0
+                );
+            const lineTotal =
+              typeof item.itemTotalPrice === "number"
+                ? item.itemTotalPrice
+                : unit * item.quantidade;
+            return {
+              productId: item.productId,
+              quantity: item.quantidade,
+              addonIds: (item.selectedOptions ?? []).map((option) => option.id),
+              // Meio a meio: a API revalida os 2 sabores e recalcula o preço.
+              ...(item.halfHalfFlavors && item.halfHalfFlavors.length === 2
+                ? {
+                    halfHalfFlavorIds: item.halfHalfFlavors.map(
+                      (flavor) => flavor.id
+                    ),
+                  }
+                : {}),
+              notes: item.notes,
+              unit_price: unit,
+              line_total: lineTotal,
+            };
+          }),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        order?: { id?: string };
+      };
+      if (!res.ok || !data.order?.id) {
+        throw new Error(data.error ?? "Não foi possível enviar o pedido.");
+      }
+
+      // Guarda o nome para a próxima visita sem apagar o endereço já salvo.
+      const profile = getCustomerProfile();
+      if (profile) {
+        saveCustomerProfile({ ...profile, name: trimmedTableName });
+      }
+
+      clearCart();
+      onTableOrderPlaced?.();
+      onClose();
+    } catch (err) {
+      setTableOrderError(
+        err instanceof Error ? err.message : "Erro ao enviar o pedido."
+      );
+    } finally {
+      setIsSendingTableOrder(false);
+    }
   };
 
   /**
@@ -519,9 +677,12 @@ export function CartDrawer({
           notes: item.notes ?? null,
         };
       }),
-      deliveryCep: isPickup ? null : cepDigits ?? null,
-      // Retirada: a mensagem avisa que o cliente busca no balcão (sem CEP).
-      deliveryType: orderType,
+      deliveryCep: noDelivery ? null : cepDigits ?? null,
+      // Retirada/mesa: a mensagem avisa que o cliente é atendido no salão.
+      deliveryType: noDelivery ? "retirada" : orderType,
+      // Mesa: o atendente precisa saber para onde levar (o modo catálogo não
+      // grava pedido em `orders`, então o rótulo vai no texto).
+      notes: isTableOrder ? `Pedido na ${table.label}` : null,
     });
 
     if (!url) {
@@ -692,11 +853,47 @@ export function CartDrawer({
           )}
 
           {/*
+            Pedido na MESA (QR Code): não há o que escolher — o pedido é servido
+            no salão, sem endereço, sem taxa e sem pagamento online. O único dado
+            pedido é o nome que o atendente usa para chamar na comanda.
+          */}
+          {cartItems.length > 0 && isTableOrder && (
+            <div className="mt-5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 dark:border-teal-500/30 dark:bg-teal-500/10">
+              <p className="text-sm font-bold text-teal-800 dark:text-teal-200">
+                Pedido na {table.label}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-teal-700 dark:text-teal-300">
+                O pedido vai direto para a cozinha e é servido na sua mesa. Sem
+                taxa de entrega e sem endereço — o pagamento é acertado na
+                comanda com o atendente.
+              </p>
+              <label
+                htmlFor="cart-table-customer-name"
+                className="mt-3 block text-[11px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-200"
+              >
+                Nome para a comanda
+              </label>
+              <input
+                id="cart-table-customer-name"
+                name="cart-table-customer-name"
+                type="text"
+                autoComplete="name"
+                maxLength={80}
+                value={tableCustomerName}
+                onChange={(event) => setTableCustomerName(event.target.value)}
+                placeholder="Como o atendente deve chamar você?"
+                className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/30 dark:border-teal-500/40 dark:bg-gray-900 dark:text-white"
+              />
+            </div>
+          )}
+
+          {/*
             Modalidade de atendimento: entrega em casa (cobra taxa e exige
             endereço) ou retirada no balcão (sem taxa, sem endereço). A escolha
             é persistida no contexto e chega marcada no checkout.
+            Com mesa (QR Code) a escolha não existe — o bloco acima explica.
           */}
-          {cartItems.length > 0 && (
+          {cartItems.length > 0 && !isTableOrder && (
           <fieldset className="mt-5">
             <legend className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
               Como você quer receber?
@@ -746,7 +943,7 @@ export function CartDrawer({
           </fieldset>
           )}
 
-          {!isPickup && needsCep && placesEnabled && (
+          {!noDelivery && needsCep && placesEnabled && (
             <section
               aria-labelledby="cart-delivery-title"
               className="mt-5 rounded-2xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-800/40"
@@ -941,14 +1138,57 @@ export function CartDrawer({
 
           <button
             type="button"
-            onClick={directWhatsAppCheckout ? handleSendDirect : handleCheckout}
-            disabled={!canSubmit}
+            onClick={
+              isTableOrder && !directWhatsAppCheckout
+                ? handleTableOrder
+                : directWhatsAppCheckout
+                  ? handleSendDirect
+                  : handleCheckout
+            }
+            disabled={
+              isTableOrder && !directWhatsAppCheckout
+                ? !canSendTableOrder
+                : !canSubmit
+            }
+            aria-busy={isSendingTableOrder}
             className="mt-3 w-full rounded-xl bg-gray-900 px-4 py-3.5 text-sm font-bold text-white transition hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:text-gray-100 disabled:hover:bg-gray-400 dark:bg-yellow-400 dark:text-gray-950 dark:hover:bg-yellow-300 dark:focus:ring-yellow-400 dark:focus:ring-offset-gray-900 dark:disabled:bg-gray-700 dark:disabled:text-gray-400"
           >
-            {directWhatsAppCheckout
-              ? "Enviar Pedido / Orçamento no WhatsApp"
-              : "Avançar para o Checkout"}
+            {isTableOrder && !directWhatsAppCheckout
+              ? isSendingTableOrder
+                ? "Enviando pedido..."
+                : "Fazer pedido"
+              : directWhatsAppCheckout
+                ? "Enviar Pedido / Orçamento no WhatsApp"
+                : "Avançar para o Checkout"}
           </button>
+
+          {isTableOrder && !directWhatsAppCheckout && (
+            <p className="mt-2 text-center text-[11px] font-medium leading-relaxed text-gray-500 dark:text-gray-400">
+              O pedido entra na comanda da {table.label} e vai direto para a
+              cozinha. O pagamento é acertado com o atendente, sem taxa de
+              entrega.
+            </p>
+          )}
+
+          {isTableOrder &&
+            !directWhatsAppCheckout &&
+            trimmedTableName.length < 3 && (
+              <p
+                role="status"
+                className="mt-2 text-center text-[11px] font-semibold leading-relaxed text-amber-700 dark:text-amber-300"
+              >
+                Informe seu nome para a comanda.
+              </p>
+            )}
+
+          {isTableOrder && tableOrderError && (
+            <p
+              role="alert"
+              className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold leading-relaxed text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+            >
+              {tableOrderError}
+            </p>
+          )}
 
           {directWhatsAppCheckout && (
             <p className="mt-2 text-center text-[11px] font-medium leading-relaxed text-gray-500 dark:text-gray-400">

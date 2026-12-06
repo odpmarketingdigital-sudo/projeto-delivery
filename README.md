@@ -178,7 +178,35 @@ no Asaas (`/api/billing/*` e `POST /api/webhooks/asaas`).
     falta, e o botão de avançar/confirmar fica desabilitado;
   - `POST /api/orders`: revalidação no servidor (400 com a mesma mensagem).
   Itens "Sob Consulta" (modo catálogo) ficam fora da regra — o valor é
-  combinado com o atendente.
+  combinado com o atendente. **Pedido de mesa** (QR Code do salão) também fica
+  fora: o mínimo é uma regra de entrega e o consumo é acertado na comanda.
+
+### Modo mesa (QR Code do salão)
+
+- O QR Code impresso na mesa abre `/<slug>?mesa=CODIGO` e a vitrine valida o
+  vínculo em `GET /api/tables/public` (loja no ar + mesa da loja + mesa que
+  ainda aceita pedidos) — helpers em [`lib/tableOrder.ts`](lib/tableOrder.ts),
+  [`lib/tableOrderLookup.ts`](lib/tableOrderLookup.ts) e
+  [`usePublicTable`](app/components/usePublicTable.ts);
+- Com a mesa ativa a vitrine entra em **modo mesa** (`isTableMode` em
+  [`Storefront`](app/components/Storefront.tsx)): o selo de horário, o texto de
+  pedido mínimo e a navegação inferior (cardápio/pedidos/conta) somem — o
+  cliente está no salão. O banner "Você está na Mesa XX" continua;
+- **"Pedidos da Mesa XX"** (somente leitura): o card
+  [`TableOrdersCard`](app/components/TableOrdersCard.tsx) resume a comanda da
+  sessão (pedidos recebidos/em preparo/servidos, itens e consumo acumulado) a
+  partir de `GET /api/tables/public/orders?slug=…&code=…`, que aplica a mesma
+  regra da comanda do salão ([`lib/tableSession.ts`](lib/tableSession.ts)) e não
+  expõe telefone, endereço, pagamento nem ids internos;
+- O CTA da sacola deixa de levar ao checkout: em modo mesa o botão **Fazer
+  pedido** envia `POST /api/orders` com `table_code` e o **nome para a
+  comanda** (único dado pedido), sem endereço, frete, cupom ou forma de
+  pagamento. Em caso de sucesso a sacola é esvaziada, a API grava
+  `service_channel = 'table'` com `payment_status = 'pendente'` e o resumo da
+  mesa é recarregado ([`CartDrawer`](app/components/CartDrawer.tsx) +
+  [`usePublicTableOrders`](app/components/usePublicTableOrders.ts));
+- QR inválido/mesa com a conta pedida (`fechando`) cai no aviso amarelo da
+  vitrine — o cliente continua podendo pedir entrega/retirada normalmente.
 
 ### Vale-Refeição / Alimentação na entrega
 
