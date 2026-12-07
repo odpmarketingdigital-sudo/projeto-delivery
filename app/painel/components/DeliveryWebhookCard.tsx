@@ -9,10 +9,11 @@
  *  - `POST /api/integrations/webhooks/test` → evento `order.test` (dados fake);
  *  - `GET/POST /api/integrations/webhooks/deliveries` → histórico e reenvio.
  *
- * A visão principal é deliberadamente simples (URL, liga/desliga, salvar,
- * testar e copiar instruções para o parceiro). Segredo, eventos e histórico
- * ficam em “Opções avançadas e histórico”, recolhido por padrão, para não
- * expor detalhes técnicos a quem só quer conectar o sistema de entregas.
+ * A visão principal mostra a URL e o segredo de assinatura lado a lado — os
+ * dois valores que o lojista precisa enviar ao parceiro —, junto do
+ * liga/desliga, salvar, testar e copiar instruções. Eventos e histórico ficam
+ * em “Opções avançadas e histórico”, recolhido por padrão, para não poluir o
+ * essencial de quem só quer conectar o sistema de entregas.
  *
  * Regras de negócio ficam no servidor (validação HTTPS, SSRF, assinatura
  * HMAC-SHA256 e filtro de pedidos de retirada); aqui só há formulário e status.
@@ -579,15 +580,23 @@ export default function DeliveryWebhookCard({
     }
   }
 
-  /** Copia o texto de integração pronto para enviar ao parceiro. */
+  /** Copia o texto de integração (URL + segredo) pronto para o parceiro. */
   async function handleCopyInstructions() {
     try {
       await copyText(instructions);
       setInstructionsCopied(true);
+      if (!config.ready) {
+        setFeedback({
+          type: "error",
+          message:
+            "Instruções copiadas, mas a configuração ainda não está salva. Clique em Salvar e copie de novo para enviar a URL e o segredo de assinatura corretos ao parceiro.",
+        });
+        return;
+      }
       setFeedback({
         type: "success",
         message:
-          "Instruções copiadas. Cole em um e-mail ou no WhatsApp do parceiro.",
+          "Instruções copiadas com a URL e o segredo de assinatura. Cole em um e-mail ou no WhatsApp do parceiro.",
       });
     } catch (err) {
       setFeedback({
@@ -733,6 +742,67 @@ export default function DeliveryWebhookCard({
         </p>
       </div>
 
+      {/* Segredo de assinatura — ao lado da URL, já que os dois vão ao parceiro */}
+      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <p className="text-sm font-semibold text-slate-800">
+          Segredo de assinatura
+        </p>
+        <p className="mt-1 text-xs leading-relaxed text-slate-600">
+          Envie este segredo junto com a URL para o sistema de entregas. Com
+          ele, o parceiro confirma que cada pedido veio mesmo da sua loja antes
+          de aceitar a entrega.
+        </p>
+        {config.secret ? (
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              readOnly
+              value={config.secret}
+              onFocus={(event) => event.currentTarget.select()}
+              aria-label="Segredo de assinatura"
+              className="w-full rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 font-mono text-xs text-slate-800"
+            />
+            <div className="flex shrink-0 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopySecret()}
+                className={SECONDARY_BUTTON_CLASS}
+              >
+                {secretCopied ? "Copiado" : "Copiar"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleGenerateSecret()}
+                disabled={secretBusy}
+                className={SECONDARY_BUTTON_CLASS}
+              >
+                {secretBusy ? "Gerando..." : "Gerar novo"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-3 rounded-xl border border-dashed border-slate-300 bg-white px-3 py-2 text-xs text-slate-600">
+            Nenhum segredo gerado ainda. Ele é criado automaticamente na
+            primeira vez que a configuração é salva.
+          </p>
+        )}
+        <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+          Tecnicamente, cada pedido leva os cabeçalhos{" "}
+          <code className="rounded bg-slate-200 px-1">
+            {WEBHOOK_SIGNATURE_HEADER}
+          </code>{" "}
+          (HMAC-SHA256 de{" "}
+          <code className="rounded bg-slate-200 px-1">
+            &lt;timestamp&gt;.&lt;corpo&gt;
+          </code>
+          ) e{" "}
+          <code className="rounded bg-slate-200 px-1">
+            {WEBHOOK_TIMESTAMP_HEADER}
+          </code>
+          . O parceiro usa esse segredo para recusar reenvios antigos ou
+          forjados.
+        </p>
+      </div>
+
       <div className="mt-4 flex items-start justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-slate-800">
@@ -831,61 +901,6 @@ export default function DeliveryWebhookCard({
         </summary>
 
         <div className="flex flex-col gap-5 border-t border-slate-200 bg-white p-4 sm:p-5">
-          {/* Segredo de assinatura */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Segredo de assinatura
-            </p>
-            {config.secret ? (
-              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <input
-                  readOnly
-                  value={config.secret}
-                  onFocus={(event) => event.currentTarget.select()}
-                  aria-label="Segredo de assinatura"
-                  className="w-full rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 font-mono text-xs text-slate-800"
-                />
-                <div className="flex shrink-0 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopySecret()}
-                    className={SECONDARY_BUTTON_CLASS}
-                  >
-                    {secretCopied ? "Copiado" : "Copiar"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateSecret()}
-                    disabled={secretBusy}
-                    className={SECONDARY_BUTTON_CLASS}
-                  >
-                    {secretBusy ? "Gerando..." : "Gerar novo"}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <p className="mt-2 text-xs text-slate-600">
-                Nenhum segredo gerado ainda. Ele é criado automaticamente na
-                primeira vez que a configuração é salva.
-              </p>
-            )}
-            <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              Cada pedido leva{" "}
-              <code className="rounded bg-slate-200 px-1">
-                {WEBHOOK_SIGNATURE_HEADER}: sha256=…
-              </code>
-              , o HMAC-SHA256 de{" "}
-              <code className="rounded bg-slate-200 px-1">
-                &lt;timestamp&gt;.&lt;corpo&gt;
-              </code>{" "}
-              com este segredo. Confira também{" "}
-              <code className="rounded bg-slate-200 px-1">
-                {WEBHOOK_TIMESTAMP_HEADER}
-              </code>{" "}
-              para recusar reenvios antigos.
-            </p>
-          </div>
-
           {/* Eventos enviados */}
           <fieldset className="rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-500">
