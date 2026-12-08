@@ -2,6 +2,7 @@ import { NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { evaluateStoreEligibility } from "@/lib/storeEligibility";
 import { dispatchOrderWebhook } from "@/lib/integrations/webhookDispatcher";
+import { dispatchOrderToOpenDelivery } from "@/lib/openDelivery/dispatcher";
 import { webhookEventForOrderStatus } from "@/lib/integrations/webhookEvents";
 import {
   requireMenuAccess,
@@ -1920,6 +1921,18 @@ export async function POST(request: Request) {
       establishmentId,
       orderId: webhookOrderId,
       event: "order.created",
+    });
+  });
+
+  // Open Delivery: envia o pedido ao PDV que o restaurante já usa quando a
+  // integração está ativa. Mesma estratégia do webhook acima — `after()` para
+  // não segurar a resposta ao cliente e nenhuma falha do PDV desfaz o pedido.
+  // O despachante relê o pedido pelo id e ignora integração desligada.
+  const openDeliveryOrderId = created.id;
+  after(async () => {
+    await dispatchOrderToOpenDelivery({
+      establishmentId,
+      orderId: openDeliveryOrderId,
     });
   });
 

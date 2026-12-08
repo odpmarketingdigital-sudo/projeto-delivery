@@ -800,6 +800,47 @@ Documentação para implementar o receptor (headers, assinatura em Node/PHP,
 payload de exemplo, idempotência e reenvio):
 [`docs/parceiro-webhook.md`](docs/parceiro-webhook.md).
 
+## Open Delivery (cardápio virtual → PDV)
+
+Integração em que o **iPepper é o canal de vendas** e o **PDV do restaurante** é o
+destino: cada pedido do cardápio virtual é enviado ao PDV pelo padrão **Open
+Delivery** e o PDV devolve as mudanças de status por webhook.
+
+- **Camada versionada** em [`lib/openDelivery/`](lib/openDelivery):
+  `types.ts` (modelo interno normalizado), `adapter.ts` (interface +
+  `getOpenDeliveryAdapter(version)`), `v1_4/` (OAuth2 + mappers + envio) e
+  `v2_0/` (estrutura pronta para o próximo contrato).
+- **OAuth2 `client_credentials`** contra `{base_url}/oauth/token`, com cache em
+  memória, renovação antecipada e retry único em `401`; o pedido vai em
+  `POST {base_url}/orders` com `Bearer`.
+- **Payload 1.4** montado por `toOpenDeliveryOrderV14`
+  ([`lib/openDelivery/v1_4/mapper.ts`](lib/openDelivery/v1_4/mapper.ts)):
+  entrega → `DELIVERY` com endereço, retirada/mesa/balcão → `TAKEOUT`; adicionais
+  e sabores viram `options` (sem duplicar preço), pagamento presencial
+  (`CASH`/`CREDIT`/`DEBIT`/`PIX`/`MEAL_VOUCHER`).
+- **Envio automático** em `POST /api/orders` via `after()`
+  ([`lib/openDelivery/dispatcher.ts`](lib/openDelivery/dispatcher.ts)) — o PDV
+  lento nunca atrasa o checkout, e falha de integração nunca desfaz o pedido.
+- **Webhook de retorno** `POST /api/open-delivery/events?establishment_id=…`
+  autenticado por **HMAC-SHA256** (`X-Open-Delivery-Signature`) ou token
+  compartilhado, com idempotência por `external_event_id` e mapa
+  `CONFIRMED`→`preparando`, `DISPATCHED`→`entrega`, `CONCLUDED`→`finalizado`,
+  `CANCELLED`→`cancelado`. Nunca responde 5xx (401 só para credencial inválida).
+- **Rotas autenticadas**: `GET/PUT/POST /api/open-delivery/config` (salvar,
+  carregar e **Testar conexão**), `POST /api/open-delivery/dispatch` (reenvio) e
+  `GET /api/open-delivery/events` (últimos eventos).
+- **Painel**: card **Open Delivery** ativo em `/painel/integracoes`
+  ([`app/painel/components/OpenDeliveryCard.tsx`](app/painel/components/OpenDeliveryCard.tsx))
+  com versão, ambiente, URL do PDV, credenciais, segredo de retorno e lista de
+  eventos.
+- **Migração**: `20261204000001_create_open_delivery.sql` cria
+  `open_delivery_configs` e `open_delivery_events` (idempotente, com RLS de
+  leitura para o dono/super admin). Sem ela, as rotas respondem
+  `migration_required: true`.
+
+Guia completo (arquitetura, DDL, payload de exemplo, mapa de eventos e testes):
+[`docs/open-delivery.md`](docs/open-delivery.md).
+
 ## Sessão e cookies (`431 Request Header Fields Too Large`)
 
 A sessão do Supabase vive em cookies **fatiados** (`sb-<ref>-auth-token.0`, `.1`, …).

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import DeliveryWebhookCard from "@/app/painel/components/DeliveryWebhookCard";
+import OpenDeliveryCard from "@/app/painel/components/OpenDeliveryCard";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
 
 /**
@@ -12,8 +13,11 @@ import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
  *  - **Sistema de entregas** (ativo): envia cada pedido de entrega em JSON para
  *    a URL HTTPS cadastrada. A configuração completa vive no
  *    <DeliveryWebhookCard>, aberto pelo botão do card;
- *  - **Open Delivery** e **Emissão fiscal (NFC-e)**: cards informativos dos
- *    próximos passos da plataforma ("Em breve"), sem ações ou botões quebrados.
+ *  - **Open Delivery** (ativo): envia os pedidos do cardápio virtual para o PDV
+ *    do restaurante (OAuth2 + contrato 1.4) e recebe de volta as mudanças de
+ *    status. A configuração vive no <OpenDeliveryCard>;
+ *  - **Emissão fiscal (NFC-e)**: card informativo dos próximos passos da
+ *    plataforma ("Em breve"), sem ações ou botões quebrados.
  *
  * O webhook ficou fora de `/painel/configuracoes` para não duplicar telas:
  * configurações da loja tratam do funcionamento da operação, enquanto esta
@@ -116,12 +120,24 @@ export function PainelIntegracoes() {
   const [webhookOpen, setWebhookOpen] = useState(false);
   const webhookRef = useRef<HTMLDivElement | null>(null);
 
+  // Mesma lógica para a configuração do PDV (Open Delivery).
+  const [openDeliveryOpen, setOpenDeliveryOpen] = useState(false);
+  const openDeliveryRef = useRef<HTMLDivElement | null>(null);
+
   // Ao abrir, leva o formulário para a área visível (o card fica abaixo da
   // grade, fora da dobra em telas pequenas).
   useEffect(() => {
     if (!webhookOpen) return;
     webhookRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [webhookOpen]);
+
+  useEffect(() => {
+    if (!openDeliveryOpen) return;
+    openDeliveryRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }, [openDeliveryOpen]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -212,16 +228,16 @@ export function PainelIntegracoes() {
             </button>
           </section>
 
-          {/* Próximos passos da plataforma — apenas informativos. */}
+          {/* Open Delivery: pedidos do cardápio virtual → PDV da loja. */}
           <section
             aria-labelledby="integracao-open-delivery-title"
-            className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5"
+            className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
           >
             <div className="flex items-start justify-between gap-3">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-500">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
                 <NetworkIcon />
               </span>
-              <StatusBadge tone="soon">Em breve</StatusBadge>
+              <StatusBadge tone="available">Disponível</StatusBadge>
             </div>
             <h2
               id="integracao-open-delivery-title"
@@ -230,13 +246,25 @@ export function PainelIntegracoes() {
               Open Delivery
             </h2>
             <p className="mt-1 text-sm leading-relaxed text-slate-600">
-              Padrão aberto de integração logística e marketplaces. A loja
-              poderá receber pedidos de diferentes canais em um único lugar,
-              com a mesma operação do cardápio próprio.
+              Envie os pedidos do seu cardápio virtual direto para o seu PDV
+              compatível com Open Delivery. O pedido chega completo (itens,
+              adicionais, cliente, endereço e forma de pagamento) e o PDV avisa
+              o iPepper a cada mudança de status.
             </p>
-            <p className="mt-3 text-xs text-slate-500">
-              Estamos preparando esta integração.
+            <p className="mt-2 text-xs text-slate-500">
+              Versão 1.4 do padrão. Pedidos de entrega e de retirada são
+              enviados; o iPepper continua sendo o canal de vendas.
             </p>
+            <div className="mt-4 flex-1" />
+            <button
+              type="button"
+              onClick={() => setOpenDeliveryOpen((prev) => !prev)}
+              aria-expanded={openDeliveryOpen}
+              aria-controls="integracao-open-delivery-config"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-yellow-400 px-5 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400 sm:w-auto"
+            >
+              {openDeliveryOpen ? "Fechar configuração" : "Configurar integração"}
+            </button>
           </section>
 
           <section
@@ -272,6 +300,16 @@ export function PainelIntegracoes() {
             className="scroll-mt-24"
           >
             <DeliveryWebhookCard establishmentId={selectedId} />
+          </div>
+        )}
+
+        {openDeliveryOpen && (
+          <div
+            id="integracao-open-delivery-config"
+            ref={openDeliveryRef}
+            className="scroll-mt-24"
+          >
+            <OpenDeliveryCard establishmentId={selectedId} />
           </div>
         )}
       </main>
