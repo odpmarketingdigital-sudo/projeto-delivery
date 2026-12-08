@@ -1,23 +1,42 @@
 # Webhook do Asaas — sincronização automática da assinatura
 
-Endpoint: `POST /api/webhooks/asaas` (`app/api/webhooks/asaas/route.ts`).
+Endpoints (os dois executam o **mesmo** handler):
 
-Ele recebe as notificações do Asaas e atualiza `establishments.subscription_status`
-e `establishments.trial_ends_at` (data de renovação) sem depender de o lojista
-abrir o painel. Complementa o `GET /api/billing/status`, que reconcilia o estado
-pelo polling da tela de assinatura.
+| URL | Arquivo | Uso |
+| --- | --- | --- |
+| `POST /api/asaas/webhook` | `app/api/asaas/webhook/route.ts` | **URL cadastrada no painel do Asaas** |
+| `POST /api/webhooks/asaas` | `app/api/webhooks/asaas/route.ts` | caminho histórico, mantido para webhooks já criados |
+
+A lista canônica vive em [`lib/asaasWebhookPaths.ts`](../lib/asaasWebhookPaths.ts),
+importada também pelo `middleware` — que **ignora** esses caminhos (nenhuma
+sessão, nenhum redirect). Sem isso o `POST` do Asaas poderia receber um `307`
+(redirecionamento de rota protegida) ou um `5xx` do middleware e a entrega seria
+contada como falha.
+
+O webhook recebe as notificações do Asaas e atualiza `establishments.subscription_status`,
+`establishments.trial_ends_at` (data de renovação) e as colunas de cobrança sem
+depender de o lojista abrir o painel. Complementa o `GET /api/billing/status`,
+que reconcilia o estado pelo polling da tela de assinatura.
 
 ## Regras aplicadas por evento
 
 | Evento recebido | Ação no banco |
 | --- | --- |
-| `PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED_IN_CASH` | `subscription_status = 'active'`, `trial_ends_at` = vencimento da cobrança (ou hoje) + 30 dias — a data só avança, nunca retrocede —, `last_payment_at` = data do recebimento e `payment_due_date`/`payment_invoice_url` limpos (a loja sai da carência de 15 dias) |
-| `PAYMENT_OVERDUE` | Registra `payment_due_date` (vencimento da fatura) e `payment_invoice_url` (link no Asaas). Se o período pago/trial já venceu (`trial_ends_at <= agora`) → `past_due`; caso contrário o status não muda |
+| `PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED_IN_CASH` | `subscription_status = 'active'`, `trial_ends_at`/`subscription_expires_at` = vencimento da cobrança (ou hoje) **+ meses do ciclo contratado** (1/6/12) — a data só avança, nunca retrocede —, `last_payment_at` = data do recebimento e `payment_due_date`/`payment_invoice_url` limpos (a loja sai da carência de 15 dias) |
+| `PAYMENT_OVERDUE` | Registra `payment_due_date` (vencimento da fatura) e `payment_invoice_url` (link no Asaas). Se o período pago/trial já venceu (maior data entre `trial_ends_at` e `subscription_expires_at` <= agora) → `past_due`; caso contrário o status não muda |
 | `PAYMENT_REFUNDED`, `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE` | `canceled` (o chargeback vencido pelo lojista volta a `active` no próximo `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`) |
 | `PAYMENT_DUNNING_RECEIVED` | `past_due` (negativação em andamento) + vencimento/link da fatura, quando vierem no payload |
 | `SUBSCRIPTION_DELETED`, `SUBSCRIPTION_INACTIVATED` | `canceled` |
+| `SUBSCRIPTION_UPDATED` | Só age quando `subscription.status` é `INACTIVE`/`DELETED` → `canceled`. Mudança de valor/forma de pagamento não altera o acesso |
 | `PAYMENT_DELETED` | Limpa `payment_due_date`/`payment_invoice_url` **quando** a cobrança removida é a fatura em aberto registrada (mesmo `dueDate`). O status não muda: a carência continua contando a partir do fim do período pago |
-| Qualquer outro (`PAYMENT_CREATED`, transferências, …) | Nenhuma alteração; o evento é apenas confirmado |
+| `PAYMENT_CREATED`, `PAYMENT_UPDATED`, `PAYMENT_AUTHORIZED`, `PAYMENT_AWAITING_RISK_ANALYSIS`, `PAYMENT_APPROVED_BY_RISK_ANALYSIS`, `PAYMENT_REPROVED_BY_RISK_ANALYSIS`, `PAYMENT_RESTORED`, `SUBSCRIPTION_CREATED` | Informativos: nenhuma alteração, evento apenas confirmado (a confirmação chega em `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED` e a recusa em `PAYMENT_OVERDUE`/`PAYMENT_DELETED`) |
+| Qualquer outro (transferências, outros produtos, …) | Nenhuma alteração; o evento é apenas confirmado |
+
+> A renovação usa os **meses do ciclo** (`establishments.subscription_cycle`):
+> mensal = 1, semestral = 6, anual = 12. O Asaas gera **uma** cobrança por
+> período, então somar sempre 30 dias devolvia a loja anual/semestral para a
+> carência antes do fim do período contratado.
+
 
 > `PAYMENT_DELETED` não é tratado como atraso: a cobrança deixou de existir e
 > não pode mais ser paga, então suspendê-la puniria o lojista por um erro de
@@ -48,11 +67,13 @@ ASAAS_WEBHOOK_TOKEN=<token gerado no painel do Asaas>
 - O valor precisa ser **igual** ao campo **Auth Token** do webhook no Asaas.
 - Regras do Asaas: 32–255 caracteres, sem espaços, sem sequências simples e
   **nunca** a API Key da conta.
-- Vazio/ausente → o endpoint responde **500** e recusa todos os eventos (falha
-  fechada). Preencha antes de ativar o webhook no painel.
+- Vazio/ausente → nenhum evento é processado (falha fechada, sem acesso ao
+  banco) e a resposta é **200** com erro no log. Um `5xx` aqui só faria o Asaas
+  pausar a entrega sem corrigir a configuração.
 
 O Asaas envia o token no header `asaas-access-token`. O endpoint compara o valor
-com `ASAAS_WEBHOOK_TOKEN` em tempo constante e devolve **401** quando o header
+com `ASAAS_WEBHOOK_TOKEN` em tempo constante (após `trim()`/remoção de aspas, para
+tolerar espaços e aspas acidentais no `.env`) e devolve **401** quando o header
 está ausente ou divergente.
 
 ## 2. Configurar no Sandbox
@@ -64,7 +85,7 @@ está ausente ou divergente.
 | Campo | Valor |
 | --- | --- |
 | **Nome** | `Delivery — Assinaturas (sandbox)` |
-| **URL** | `https://seu-dominio.com.br/api/webhooks/asaas` |
+| **URL** | `https://seu-dominio.com.br/api/asaas/webhook` |
 | **E-mail** | e-mail que deve receber alertas de falha de entrega |
 | **API Version** | `v3` |
 | **Auth Token** | clique em **Gerar token** e copie para `ASAAS_WEBHOOK_TOKEN` |
@@ -84,6 +105,7 @@ está ausente ou divergente.
 - `PAYMENT_DELETED`
 - `SUBSCRIPTION_DELETED`
 - `SUBSCRIPTION_INACTIVATED`
+- `SUBSCRIPTION_UPDATED`
 
 5. Salve e confirme o webhook na lista.
 
@@ -96,7 +118,7 @@ está ausente ou divergente.
 Repita os mesmos passos em <https://www.asaas.com> (menu do usuário →
 **Integrações** → **Webhooks**) usando:
 
-- **URL**: `https://seu-dominio.com.br/api/webhooks/asaas` (HTTPS obrigatório);
+- **URL**: `https://seu-dominio.com.br/api/asaas/webhook` (HTTPS obrigatório);
 - **Auth Token**: um token **diferente** do Sandbox, também no `ASAAS_WEBHOOK_TOKEN`
   do ambiente de produção;
 - os mesmos eventos da lista acima.
@@ -113,7 +135,7 @@ O Asaas só entrega em URL pública. Para testar com `npm run dev`:
 ngrok http 3000
 ```
 
-Use a URL gerada (`https://<subdominio>.ngrok-free.app/api/webhooks/asaas`) no
+Use a URL gerada (`https://<subdominio>.ngrok-free.app/api/asaas/webhook`) no
 webhook do Sandbox. Depois:
 
 1. gere uma cobrança Pix/boleto em `/painel/assinatura` e pague no Sandbox;
@@ -127,12 +149,12 @@ webhook do Sandbox. Depois:
 TOKEN="<valor de ASAAS_WEBHOOK_TOKEN>"
 
 # 401: header ausente
-curl -i -X POST http://localhost:3000/api/webhooks/asaas \
+curl -i -X POST http://localhost:3000/api/asaas/webhook \
   -H "Content-Type: application/json" \
   -d '{"event":"PAYMENT_RECEIVED"}'
 
 # 200: evento de pagamento confirmado (troque o id por uma loja real)
-curl -i -X POST http://localhost:3000/api/webhooks/asaas \
+curl -i -X POST http://localhost:3000/api/asaas/webhook \
   -H "Content-Type: application/json" \
   -H "asaas-access-token: $TOKEN" \
   -d '{
@@ -159,7 +181,7 @@ Para simular a inadimplência (loja fora do ar após 15 dias), envie
 `status = 'inativo'` + `overdue_suspended_at`.
 
 ```bash
-curl -i -X POST http://localhost:3000/api/webhooks/asaas \
+curl -i -X POST http://localhost:3000/api/asaas/webhook \
   -H "Content-Type: application/json" \
   -H "asaas-access-token: $TOKEN" \
   -d '{
@@ -197,23 +219,26 @@ reenviado e `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED` chegam para a mesma cobrança
 O endpoint é seguro para reenvios porque:
 
 - o próximo estado é sempre **calculado** a partir do evento + estado atual;
-- `trial_ends_at` é derivado do vencimento da cobrança com base em `00:00 UTC`
-  (as duas notificações da mesma cobrança geram exatamente a mesma data);
-- a data só é gravada quando é **maior** que a atual — reenvios não estendem o
-  acesso;
+- `trial_ends_at`/`subscription_expires_at` são derivados do vencimento da
+  cobrança com base em `00:00 UTC` (as duas notificações da mesma cobrança geram
+  exatamente a mesma data);
+- a data só é gravada quando é **maior** que a vigência atual (a maior entre
+  `trial_ends_at` e `subscription_expires_at`) — reenvios não estendem o acesso;
 - transições já aplicadas (ex.: `past_due` → `past_due`) não geram `UPDATE`.
 
 ## 8. Respostas HTTP
 
 | Situação | Status | Corpo |
 | --- | --- | --- |
-| Evento processado, ignorado ou loja não encontrada | `200` | `{ "received": true }` |
+| Evento processado, ignorado, informativo ou loja não encontrada | `200` | `{ "received": true }` |
+| Falha inesperada (banco/rede/exceção) | `200` | `{ "received": true }` — erro no log do servidor |
 | Header `asaas-access-token` ausente/divergente | `401` | `{ "error": "Token do webhook inválido." }` |
-| `ASAAS_WEBHOOK_TOKEN` não configurado | `500` | `{ "error": "Webhook não configurado." }` |
+| `ASAAS_WEBHOOK_TOKEN` não configurado | `200` | `{ "received": true }` — evento **não** processado, erro no log |
 
-Erros de banco não derrubam a resposta: ficam no log do servidor e são
-reconciliados pelo `GET /api/billing/status` quando a loja abre a tela de
-assinatura.
+O endpoint nunca responde `5xx`: o Asaas **pausa** o webhook ("Interrompido")
+depois de entregas consecutivas sem 2xx em modo sequencial. Erros de banco ficam
+no log do servidor e são reconciliados pelo `GET /api/billing/status` quando a
+loja abre a tela de assinatura.
 
 ## 9. Checklist de validação
 
@@ -221,21 +246,24 @@ assinatura.
 - [ ] Migração `20261110000012_add_subscriptions_to_establishments.sql` aplicada.
 - [ ] Migração `20261110000023_add_overdue_tracking_to_establishments.sql` aplicada
       (sem ela o webhook funciona, mas não grava vencimento/link da fatura).
-- [ ] Webhook criado no Sandbox com a URL `/api/webhooks/asaas` e os 11 eventos.
+- [ ] Webhook criado no Sandbox com a URL `/api/asaas/webhook` e os 12 eventos.
 - [ ] Token do painel igual ao da variável de ambiente.
 - [ ] `curl` sem header retorna 401; com header retorna `{"received":true}`.
 - [ ] Pagamento Pix confirmado muda `subscription_status` para `active` e o
       painel libera o acesso sem recarregar manualmente.
-- [ ] Logs de Webhooks no Asaas mostram `200` para as entregas.
+- [ ] Logs de Webhooks no Asaas mostram `200` para as entregas e o webhook segue
+      com status **Ativo** (nunca **Interrompido**).
 
 ## 10. Problemas comuns
 
 | Sintoma | Causa provável |
 | --- | --- |
+| Asaas mostra `404` nos logs e o webhook fica **Interrompido** | URL cadastrada aponta para um caminho que não existe (`/api/asaas/webhook` faltava antes do alias) — use `/api/asaas/webhook` ou `/api/webhooks/asaas` |
 | Asaas mostra `401` nos logs | `Auth Token` do painel diferente de `ASAAS_WEBHOOK_TOKEN` |
-| Asaas mostra `500` | `ASAAS_WEBHOOK_TOKEN` vazio no ambiente |
+| Asaas mostra `5xx`/`307` e o webhook fica **Interrompido** | deploy desatualizado ou proxy/CDN na frente do domínio (verifique também se a rota está sendo redirecionada de `www` para o domínio raiz) |
 | Asaas mostra `404`/`403` | URL errada, deploy ausente ou WAF/firewall bloqueando |
 | `200` mas a loja não muda | `nenhuma loja vinculada` no log (loja criada fora do checkout) ou migração pendente |
+| `200` mas nenhum evento é processado | `ASAAS_WEBHOOK_TOKEN` vazio no ambiente: o evento é confirmado e ignorado (erro no log) |
 | Loja muda para `canceled` sem motivo | evento de estorno/chargeback ou assinatura removida no Asaas |
 
 Referências: [Receba eventos do Asaas](https://docs.asaas.com/docs/receba-eventos-do-asaas-no-seu-endpoint-de-webhook),

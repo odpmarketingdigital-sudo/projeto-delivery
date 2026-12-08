@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { isAsaasWebhookPath } from "@/lib/asaasWebhookPaths";
 import { hasEstablishmentForUser } from "@/lib/supabase/establishments";
 import {
   WAITER_MODE_COOKIE,
@@ -147,6 +148,20 @@ function findOrphanChunks(cookieNames: string[]): string[] {
  * `continueResponse`/`redirectResponse`, sempre com os cookies pendentes.
  */
 export async function updateSession(request: NextRequest) {
+  /**
+   * Webhooks públicos (Asaas): saem ANTES de qualquer chamada ao Supabase Auth.
+   *
+   * O Asaas entrega `POST` sem cookies e considera falha tudo o que vier
+   * diferente de 2xx — inclusive um `500` do middleware (variável de ambiente
+   * ausente, erro de rede no refresh da sessão) ou um `307` de redirecionamento.
+   * Depois de algumas entregas sem 2xx ele **pausa** o webhook
+   * ("Interrompido"). Por isso estes caminhos nunca passam por sessão/proteção:
+   * a autenticação é feita no próprio handler (`asaas-access-token`).
+   */
+  if (isAsaasWebhookPath(request.nextUrl.pathname)) {
+    return NextResponse.next();
+  }
+
   /** Cookies que devem sair em **toda** resposta desta requisição. */
   const stickyCookies = new Map<string, StickyCookie>();
 

@@ -29,8 +29,9 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
   como `subscription_status = 'canceled'`, `canceled_at = now()` e
   `status = 'inativo'`. Se o gateway falhar, nada muda no banco e a rota devolve
   erro (a tela mostra a mensagem no próprio modal);
-- `POST /api/webhooks/asaas` — recebe as notificações do Asaas e atualiza a loja
-  (token validado via `ASAAS_WEBHOOK_TOKEN`).
+- `POST /api/asaas/webhook` (e o histórico `/api/webhooks/asaas`) — recebe as
+  notificações do Asaas e atualiza a loja (token validado via
+  `ASAAS_WEBHOOK_TOKEN`).
 
 Migrações relacionadas: `20261110000012_add_subscriptions_to_establishments.sql`,
 `20261110000019_add_subscription_cycle_to_establishments.sql`,
@@ -48,7 +49,8 @@ suspensão automática por data).
   vencimento da fatura em aberto (`payment_due_date`) — ou do fim do período
   pago/trial, quando for posterior — então quem ainda tem o mês quitado nunca é
   suspenso;
-- Webhook (`POST /api/webhooks/asaas`): `PAYMENT_OVERDUE` e
+- Webhook (`POST /api/asaas/webhook`, mesmo handler em `/api/webhooks/asaas`):
+  `PAYMENT_OVERDUE` e
   `PAYMENT_DUNNING_RECEIVED` gravam o vencimento/link da fatura;
   `PAYMENT_RECEIVED`/`PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED_IN_CASH` limpam esses
   campos e gravam `last_payment_at`. `GET /api/billing/status` faz a mesma
@@ -133,7 +135,7 @@ Passo a passo de configuração do webhook (Sandbox e Produção):
 Migração: `20261130000001_add_pix_direct_to_establishments.sql` (colunas de Pix
 Direto em `establishments`). A cobrança PIX online por subconta/Split do Asaas e
 o Extrato de Pagamentos foram **removidos**; a assinatura da plataforma continua
-no Asaas (`/api/billing/*` e `POST /api/webhooks/asaas`).
+no Asaas (`/api/billing/*` e `POST /api/asaas/webhook`).
 
 ## Vitrine pública (`/[slug]`)
 
