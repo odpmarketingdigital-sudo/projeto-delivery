@@ -6,14 +6,20 @@ import {
   requireMenuAccess,
   resolveMenuEstablishment,
 } from "@/lib/supabase/menuGuard";
+import {
+  fetchOpenCashRegister,
+  recordCashSaleMovements,
+} from "@/lib/cashRegister";
 import { normalizeInStorePaymentMethod } from "@/lib/paymentLabels";
+import { roundCurrency } from "@/lib/pdv";
 import { generateTablePublicCode } from "@/lib/tableOrder";
 import {
   IN_PROGRESS_ORDER_STATUSES,
   belongsToTableSession,
 } from "@/lib/tableSession";
 import { WAITER_MODE_COOKIE, isWaiterModeActive } from "@/lib/waiterMode";
-import type { RestaurantTable } from "@/lib/types";
+import type { CashSaleEntry, RestaurantTable } from "@/lib/types";
+
 
 /**
  * CRUD das MESAS DO SALÃO (`public.restaurant_tables`, migração
@@ -740,6 +746,76 @@ async function finalizeOrders(
 }
 
 /**
+ * Lança no caixa do PDV as vendas recebidas no fechamento de uma conta de mesa.
+ *
+ * O dinheiro/cartão da mesa entra na gaveta do turno aberto
+ * (`cash_register_movements`), uma linha por pedido quitado neste fechamento —
+ * assim o cupom do caixa continua rastreável até o pedido de origem.
+ *
+ * É **best-effort**: mesa fechada é a prioridade, então qualquer problema no
+ * caixa (turno fechado, migração `20261205000001_create_cash_registers.sql`
+ * pendente, coluna `payment_method` ausente em base antiga) apenas devolve 0 e
+ * o fechamento segue normalmente.
+ *
+ * @param fallbackMethod Forma escolhida no caixa no fechamento; quando ausente,
+ *   cada pedido mantém a forma com que foi lançado.
+ * @returns Quantos pedidos foram lançados no caixa.
+ */
+async function recordTableSaleInCash(
+  establishmentId: string,
+  orderIds: string[],
+  fallbackMethod: string | null
+): Promise<number> {
+  if (orderIds.length === 0) return 0;
+
+  const adminClient = createAdminClient();
+
+  type PaidOrderRow = {
+    id?: string;
+    total?: number | string | null;
+    payment_method?: string | null;
+  };
+
+  // `payment_method` pode não existir em bases antigas: cai para o mínimo.
+  const selectOrders = (fields: string) =>
+    adminClient.from("orders").select(fields).in("id", orderIds);
+
+  let { data, error } = await selectOrders("id, total, payment_method");
+  if (error && /payment_method/i.test(error.message ?? "")) {
+    ({ data, error } = await selectOrders("id, total"));
+  }
+  if (error || !data) return 0;
+
+  const rows = data as PaidOrderRow[];
+  const sales: CashSaleEntry[] = [];
+
+  for (const row of rows) {
+    const id = typeof row.id === "string" ? row.id : "";
+    const amount = roundCurrency(Number(row.total) || 0);
+    if (!id || amount <= 0) continue;
+    sales.push({
+      method: fallbackMethod ?? normalizeInStorePaymentMethod(row.payment_method),
+      amount,
+      order_id: id,
+      note: "Fechamento de conta de mesa",
+    });
+  }
+  if (sales.length === 0) return 0;
+
+  const open = await fetchOpenCashRegister(adminClient, establishmentId);
+  if (!open.register) return 0;
+
+  const recorded = await recordCashSaleMovements(
+    adminClient,
+    open.register,
+    establishmentId,
+    sales
+  );
+
+  return recorded.error ? 0 : sales.length;
+}
+
+/**
  * PUT /api/tables
  *
  * Edita o cadastro (nome/ordem) OU muda o estado da sessão da mesa. O "Fechar
@@ -838,6 +914,14 @@ export async function PUT(request: Request) {
       closedOrders += result.count;
     }
 
+    // Vendas recebidas neste fechamento entram na gaveta do caixa do PDV
+    // (best-effort: sem caixa aberto/migração pendente a mesa fecha igual).
+    const cashMovements = await recordTableSaleInCash(
+      table.establishment_id,
+      current.unpaidIds,
+      paymentMethod
+    );
+
     // Encerra a sessão: `session_started_at` volta para null, então o próximo
     // cliente que sentar na mesa começa uma comanda zerada (os pedidos desta
     // sessão, agora todos `finalizado`, deixam de pertencer à nova sessão).
@@ -862,6 +946,8 @@ export async function PUT(request: Request) {
       paid_orders: current.unpaidIds.length,
       /** Forma de pagamento gravada (null = mantida a de cada pedido). */
       payment_method: paymentMethod,
+      /** Pedidos lançados na gaveta do caixa do PDV (0 = caixa fechado). */
+      cash_movements: cashMovements,
     });
   }
 

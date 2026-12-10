@@ -11,6 +11,7 @@
 import {
   CARD_PAYMENT_METHOD,
   cardPaymentDetailLabel,
+  type CardType,
 } from "@/lib/cardBrands";
 import {
   MEAL_VOUCHER_PAYMENT_METHOD,
@@ -25,11 +26,16 @@ import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
  * ("Pix na entrega", "Cartão na entrega") não se aplicam. Os códigos são
  * próprios (`*_salao`) para que painel, cupom térmico, WhatsApp e relatórios
  * exibam o texto correto sem precisar saber o canal do pedido.
+ *
+ * O cartão é dividido por TIPO (`credito_salao` / `debito_salao`): o resumo do
+ * caixa, o cupom e os relatórios precisam saber se a maquininha passou crédito
+ * ou débito — a bandeira é opcional e vai em `cardBrand`/`orders.card_brand`.
  */
 export const IN_STORE_PAYMENT_OPTIONS = [
   { value: "dinheiro", label: "Dinheiro" },
   { value: "pix_salao", label: "Pix (no salão)" },
-  { value: "cartao_salao", label: "Cartão (maquininha)" },
+  { value: "credito_salao", label: "Cartão de Crédito" },
+  { value: "debito_salao", label: "Cartão de Débito" },
   { value: "vale_salao", label: "Vale-Refeição (maquininha)" },
 ] as const;
 
@@ -38,13 +44,45 @@ export type InStorePaymentMethod =
   (typeof IN_STORE_PAYMENT_OPTIONS)[number]["value"];
 
 /**
+ * Código LEGADO do cartão do salão (antes da separação crédito/débito).
+ *
+ * Não aparece mais nos seletores, mas continua gravado em pedidos e movimentos
+ * de caixa antigos — por isso é normalizado (nunca pode cair em `dinheiro`, o
+ * que inflaria o dinheiro esperado na gaveta).
+ */
+export const LEGACY_IN_STORE_CARD_METHOD = "cartao_salao";
+
+/** Formas de cartão do salão (crédito e débito). */
+export const IN_STORE_CARD_METHODS = [
+  "credito_salao",
+  "debito_salao",
+] as const;
+
+/**
+ * Tipo do cartão (`credito`/`debito`) a partir da forma de pagamento.
+ * `null` quando a forma não é de cartão do salão.
+ */
+export function inStoreCardType(method: unknown): CardType | null {
+  const raw = typeof method === "string" ? method.trim().toLowerCase() : "";
+  if (raw === "credito_salao" || raw === LEGACY_IN_STORE_CARD_METHOD) {
+    return "credito";
+  }
+  if (raw === "debito_salao") return "debito";
+  return null;
+}
+
+/**
  * Normaliza a forma de pagamento do lançamento no salão.
- * Valores desconhecidos/ausentes caem em `dinheiro` (padrão do checkout).
+ *
+ * Valores desconhecidos/ausentes caem em `dinheiro` (padrão do checkout), mas o
+ * código legado do cartão (`cartao_salao`) é convertido em `credito_salao`:
+ * transformá-lo em dinheiro somaria cartão ao dinheiro esperado na gaveta.
  */
 export function normalizeInStorePaymentMethod(
   value: unknown
 ): InStorePaymentMethod {
   const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (raw === LEGACY_IN_STORE_CARD_METHOD) return "credito_salao";
   const match = IN_STORE_PAYMENT_OPTIONS.find(
     (option) => option.value === raw
   );
@@ -71,6 +109,9 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
       (option) => option.value !== "dinheiro"
     ).map((option) => [option.value, option.label] as [string, string])
   ),
+  // Forma legada do cartão do salão (antes da separação crédito/débito) —
+  // mantida só para exibir pedidos e movimentos de caixa antigos.
+  [LEGACY_IN_STORE_CARD_METHOD]: "Cartão (maquininha)",
 };
 
 /**
@@ -100,6 +141,13 @@ export function paymentMethodLabel(
   if (method === CARD_PAYMENT_METHOD) {
     const base = PAYMENT_METHOD_LABELS[CARD_PAYMENT_METHOD];
     const detail = cardPaymentDetailLabel(cardType, cardBrand);
+    return detail ? `${base} (${detail})` : base;
+  }
+  // Cartão do salão (crédito/débito + bandeira opcional): o operador e o cupom
+  // precisam saber qual maquininha passou — "Cartão de Crédito (Visa)".
+  if (inStoreCardType(method)) {
+    const base = PAYMENT_METHOD_LABELS[method] ?? method;
+    const detail = cardPaymentDetailLabel(cardType ?? inStoreCardType(method), cardBrand);
     return detail ? `${base} (${detail})` : base;
   }
   return PAYMENT_METHOD_LABELS[method] ?? method;

@@ -38,8 +38,8 @@ import { WAITER_HOME_PATH } from "@/lib/waiterMode";
  * topo e rodapé ficam sempre visíveis, mesmo em janelas baixas.
  *
  * A navegação por papel é a mesma do <AdminHeader> anterior:
- *  - admin de loja → Pedidos, Dashboard, Clientes, Cupons, Atendente IA,
- *    Cardápio, Integrações, Configurações e Assinatura;
+ *  - admin de loja → Pedidos, Mesas, PDV (Caixa), Dashboard, Clientes, Cupons,
+ *    Atendente IA, Cardápio, Integrações, Configurações e Assinatura;
  *  - super_admin → Dashboard SaaS, Assinantes, Cupons de Assinatura,
  *    Atendente IA (configuração global) e Preço do Plano (o super admin não
  *    opera loja).
@@ -122,6 +122,7 @@ function toggleSidebarCollapsed(): void {
 export type PanelPage =
   | "pedidos"
   | "mesas"
+  | "pdv"
   | "garcom"
   | "dashboard"
   | "clientes"
@@ -142,6 +143,7 @@ export type PanelPage =
 type IconName =
   | "orders"
   | "tables"
+  | "cash"
   | "waiter"
   | "dashboard"
   | "customers"
@@ -168,6 +170,16 @@ const STORE_NAV_ITEMS: NavItem[] = [
     href: "/painel/mesas",
     label: "Mesas",
     icon: "tables",
+  },
+  {
+    /**
+     * PDV de balcão: o caixa/cupom NÃO fiscal da loja. Fica logo abaixo de
+     * Mesas porque é a mesma operação de salão (venda presencial, sem entrega).
+     */
+    page: "pdv",
+    href: "/painel/pdv",
+    label: "PDV (Caixa)",
+    icon: "cash",
   },
   {
     page: "dashboard",
@@ -280,6 +292,7 @@ const WAITER_NAV_ITEMS: NavItem[] = [
 export function resolvePanelPage(pathname: string): PanelPage | null {
   if (pathname.startsWith("/painel/dashboard")) return "dashboard";
   if (pathname.startsWith("/painel/mesas")) return "mesas";
+  if (pathname.startsWith("/painel/pdv")) return "pdv";
   if (pathname.startsWith("/painel/garcom")) return "garcom";
   if (pathname.startsWith("/painel/clientes")) return "clientes";
   if (pathname.startsWith("/painel/cupons")) return "cupons";
@@ -335,6 +348,14 @@ function NavIcon({ name }: { name: IconName }) {
         <path d="M3 7h18" />
         <path d="M4.5 10h15v3h-15z" />
         <path d="M7 13v7M17 13v7" />
+      </>
+    ),
+    cash: (
+      <>
+        <path d="M3 9h18v10.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19.5V9Z" />
+        <path d="M6.5 9V6.5A1.5 1.5 0 0 1 8 5h8a1.5 1.5 0 0 1 1.5 1.5V9" />
+        <path d="M10 5V3h4v2" />
+        <path d="M3 14h18" />
       </>
     ),
     waiter: (

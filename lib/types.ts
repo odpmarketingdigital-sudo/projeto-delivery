@@ -1056,6 +1056,234 @@ export interface CustomerHistory extends CustomerSummary {
   orders: CustomerOrderHistory[];
 }
 
+/** Status do turno de caixa do PDV (`cash_registers.status`). */
+export type CashRegisterStatus = "open" | "closed";
+
+/**
+ * Tipo de movimento da gaveta (`cash_register_movements.type`):
+ * `sale` = venda recebida, `sangria` = retirada, `suprimento` = reforço.
+ */
+export type CashMovementType = "sale" | "sangria" | "suprimento";
+
+/** Turno de caixa do PDV (linha de `public.cash_registers`). */
+export interface CashRegister {
+  id: string;
+  establishment_id: string;
+  status: CashRegisterStatus | string;
+  opened_at: string;
+  opened_by: string | null;
+  /** Fundo de troco informado na abertura. */
+  opening_amount: number;
+  closed_at: string | null;
+  closed_by: string | null;
+  /** Dinheiro contado no fechamento. */
+  closing_amount: number | null;
+  /** Dinheiro que o sistema esperava encontrar no fechamento. */
+  expected_amount: number | null;
+  /** `closing_amount - expected_amount` (positivo = sobra). */
+  difference_amount: number | null;
+  notes: string | null;
+  closing_notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Movimento da gaveta (linha de `public.cash_register_movements`). */
+export interface CashRegisterMovement {
+  id: string;
+  cash_register_id: string;
+  establishment_id: string;
+  /** Pedido de origem (vendas do PDV). */
+  order_id: string | null;
+  type: CashMovementType | string;
+  /** Forma de pagamento recebida (códigos de `IN_STORE_PAYMENT_OPTIONS`). */
+  payment_method: string | null;
+  /**
+   * Tipo do cartão (`credito`/`debito`) quando a venda foi no cartão do salão.
+   * Ausente nas bases que ainda não rodaram a migração
+   * `20261206000001_add_card_brand_to_cash_movements.sql`.
+   */
+  card_type?: string | null;
+  /** Bandeira informada na maquininha (ex.: "Visa"); `null` quando não informada. */
+  card_brand?: string | null;
+  amount: number;
+  /** Desconto concedido na venda (lançado no 1º movimento do pedido). */
+  discount: number;
+  note: string | null;
+  created_at: string;
+}
+
+/** Resumo do turno, calculado a partir dos movimentos (`lib/cashRegister`). */
+export interface CashRegisterSummary {
+  opening_amount: number;
+  /** Total vendido no turno (todas as formas). */
+  sales_total: number;
+  /** Quantas vendas entraram no turno. */
+  sales_count: number;
+  /** Descontos concedidos no turno. */
+  discount_total: number;
+  /** Vendas recebidas em dinheiro. */
+  cash_sales_total: number;
+  /** Suprimentos (reforço de troco). */
+  supplies_total: number;
+  /** Sangrias (retiradas). */
+  withdrawals_total: number;
+  /** Total recebido por forma de pagamento (chaves de `IN_STORE_PAYMENT_OPTIONS`). */
+  by_method: Record<string, number>;
+  /**
+   * Total de cartão por bandeira (chave = bandeira informada, ex.: "Visa").
+   * Movimentos de cartão sem bandeira não entram aqui — eles continuam
+   * somados em `by_method` (`credito_salao`/`debito_salao`).
+   */
+  by_card_brand: Record<string, number>;
+  /** Dinheiro que deve estar na gaveta (fundo + vendas em dinheiro + suprimentos - sangrias). */
+  expected_cash: number;
+  /** Total recebido no turno, somando todas as formas. */
+  received_total: number;
+}
+
+/** Estado do caixa (payload de `GET /api/cash-register`). */
+export interface CashRegisterState {
+  /** Turno aberto (`null` = caixa fechado). */
+  register: CashRegister | null;
+  /** Movimentos do turno aberto (vazio com o caixa fechado). */
+  movements: CashRegisterMovement[];
+  summary: CashRegisterSummary;
+  /** Último turno fechado — conferência anterior da gaveta. */
+  last_closed: CashRegister | null;
+  /**
+   * `true` quando a migração `20261205000001_create_cash_registers.sql` ainda
+   * não foi aplicada: o PDV continua vendendo, sem movimentar o caixa.
+   */
+  migration_required?: boolean;
+}
+
+/** Venda enviada ao caixa (PDV e fechamento de mesa). */
+export interface CashSaleEntry {
+  /** Forma de pagamento recebida (`IN_STORE_PAYMENT_OPTIONS`). */
+  method: string;
+  amount: number;
+  /** Desconto concedido na venda. */
+  discount?: number;
+  /** Pedido de origem, quando houver. */
+  order_id?: string | null;
+  /** Texto livre ("Mesa 03", "Venda PDV"). */
+  note?: string | null;
+  /** Tipo do cartão (`credito`/`debito`), quando a venda foi no cartão. */
+  card_type?: string | null;
+  /** Bandeira informada na maquininha (ex.: "Visa"). */
+  card_brand?: string | null;
+}
+
+/**
+ * Linha do histórico de caixa (`GET /api/cash-register/history`): um turno
+ * encerrado (ou o turno aberto) com o resumo recalculado a partir dos
+ * movimentos — mesma conta do fechamento, então `expected_cash` aqui é o valor
+ * que o operador deveria ter contado.
+ */
+export interface CashRegisterHistoryEntry {
+  register: CashRegister;
+  summary: CashRegisterSummary;
+  /** Movimentos do turno, do mais recente para o mais antigo. */
+  movements: CashRegisterMovement[];
+}
+
+/** Resposta de `GET /api/cash-register/history`. */
+export interface CashRegisterHistory {
+  /** Turnos do período, do mais recente para o mais antigo. */
+  entries: CashRegisterHistoryEntry[];
+  /** Início do período consultado (ISO/UTC). */
+  start_date: string;
+  /** Fim do período consultado (ISO/UTC). */
+  end_date: string;
+  /** Somatório do período (todos os turnos retornados). */
+  totals: {
+    shifts: number;
+    sales_total: number;
+    sales_count: number;
+    discount_total: number;
+    cash_sales_total: number;
+    supplies_total: number;
+    withdrawals_total: number;
+    received_total: number;
+    /** Diferença acumulada de conferência (sobra positiva / falta negativa). */
+    difference_total: number;
+    by_method: Record<string, number>;
+    by_card_brand: Record<string, number>;
+  };
+  /**
+   * `true` quando a migração do caixa ainda não foi aplicada — a tela mostra o
+   * aviso de "migração pendente" em vez de um histórico vazio.
+   */
+  migration_required?: boolean;
+}
+
+/**
+ * Resposta de `POST /api/pdv/checkout`: o pedido criado + o troco calculado no
+ * servidor (é o que o cupom imprime).
+ */
+export interface PdvCheckoutResult {
+  order_id: string;
+  /** Número curto do pedido ("#a1b2c3d4"), igual ao Kanban. */
+  order_number: string;
+  /** Senha do balcão ("007"), quando foi possível numerar. */
+  senha: string | null;
+  created_at: string;
+  /** Status inicial: `pendente` (vai para a cozinha) ou `finalizado`. */
+  status: OrderStatus;
+  /** Canal de atendimento gravado em `orders.service_channel`. */
+  service_channel: string;
+  /** Mesa da venda (canal `table`); `null` nos demais canais. */
+  table_id: string | null;
+  /** Rótulo da mesa (ex.: Mesa 03); `null` nos demais canais. */
+  table_label: string | null;
+  /** Modalidade logística gravada em `orders.delivery_type`. */
+  delivery_type: string;
+  /** Taxa de entrega cobrada (somente Delivery). */
+  delivery_fee: number;
+  /** Nome/telefone do cliente gravados no pedido. */
+  customer_name: string | null;
+  customer_phone: string | null;
+  /** Endereço de entrega (somente Delivery); `null` nos demais canais. */
+  customer_address: {
+    street: string;
+    number: string;
+    neighborhood: string;
+    complement: string;
+    reference: string;
+    city: string;
+    state: string;
+    zip_code: string;
+  } | null;
+  /** `pago` (recebido agora) ou `pendente` (lançado na comanda da mesa). */
+  payment_status: string;
+  subtotal: number;
+  discount: number;
+  total: number;
+  /** Valores por forma de pagamento (somam o total). */
+  payments: Array<{
+    method: string;
+    amount: number;
+    /** Tipo do cartão (`credito`/`debito`); `null` nas demais formas. */
+    card_type: string | null;
+    /** Bandeira informada na maquininha; `null` quando não informada. */
+    card_brand: string | null;
+  }>;
+  /** Tipo/bandeira do cartão gravados no pedido (`orders.card_type`/`card_brand`). */
+  card_type: string | null;
+  card_brand: string | null;
+  /** Quanto o operador recebeu. */
+  received: number;
+  /** Troco a devolver. */
+  change: number;
+  /** Valor entregue em dinheiro, quando há troco. */
+  change_for: number | null;
+  /** Turno de caixa que recebeu a venda (`null` = caixa fechado ou migração ausente). */
+  cash_register_id: string | null;
+  /** Aviso não bloqueante (ex.: caixa fechado/migração do caixa ausente). */
+  cash_warning: string | null;
+}
+
 
 
 
