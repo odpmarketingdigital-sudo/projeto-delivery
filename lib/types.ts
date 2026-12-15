@@ -1,5 +1,6 @@
 import type { PixKeyType } from "./pix/brcode";
 import type { DeliveryType } from "./delivery";
+import type { PrintSettings } from "./printSettings";
 import type { SubscriptionStatus } from "./subscriptions";
 
 export interface ProductOption {
@@ -208,6 +209,13 @@ export interface TableSession {
   /** `open_total - paid_total` — o que falta receber para liberar a mesa. */
   unpaid_total: number;
   orders: TableSessionOrder[];
+  /** Pagamentos parciais por item/valor (`table_session_payments`). */
+  item_payments?: Array<{
+    order_id: string;
+    item_index: number | null;
+    quantity: number;
+    amount: number;
+  }>;
 }
 
 /**
@@ -662,6 +670,12 @@ export interface Establishment {
   whatsapp_instance_name?: string | null;
   /** Último estado de conexão conhecido do WhatsApp da loja (`whatsapp_connected`). */
   whatsapp_connected?: boolean | null;
+  /**
+   * Configuração de impressão térmica/agente local ESC/POS (coluna
+   * `print_settings`, migração 20261214000001). Ausente em bases legadas —
+   * normalize com `normalizePrintSettings` (`lib/printSettings.ts`).
+   */
+  print_settings?: PrintSettings | null;
   created_at: string;
   updated_at: string;
 }
@@ -1282,6 +1296,15 @@ export interface PdvCheckoutResult {
   cash_register_id: string | null;
   /** Aviso não bloqueante (ex.: caixa fechado/migração do caixa ausente). */
   cash_warning: string | null;
+  /**
+   * `true` quando o servidor enfileirou ao menos um `print_job` ESC/POS
+   * (impressão automática configurada em `/painel/configuracoes`). Nesse caso
+   * o painel NÃO chama `window.print()` para não duplicar o cupom; sem job,
+   * segue o fallback do navegador.
+   */
+  print_queued?: boolean;
+  /** Aviso não bloqueante da fila de impressão (ex.: migração pendente). */
+  print_warning?: string | null;
 }
 
 

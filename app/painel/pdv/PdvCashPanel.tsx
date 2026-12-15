@@ -216,39 +216,37 @@ export function PdvCashPanel({
       ? "bg-emerald-100 text-emerald-700"
       : "bg-slate-100 text-slate-600";
 
+  const statusDotClass = state?.migration_required
+    ? "bg-amber-500"
+    : isOpen
+      ? "bg-emerald-500"
+      : "bg-slate-400";
+
   return (
     <>
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">Caixa</h2>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusClass}`}
-            >
-              {statusLabel}
-            </span>
-            {register && (
-              <span className="text-[11px] text-slate-500">
-                aberto em {dateTimeLabel(register.opened_at)}
+        <header className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">Caixa</h2>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusClass}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`}
+                />
+                {statusLabel}
               </span>
+            </div>
+            {register && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Turno aberto em{" "}
+                <span className="tabular-nums">
+                  {dateTimeLabel(register.opened_at)}
+                </span>
+              </p>
             )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenHistory}
-              className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
-            >
-              Histórico
-            </button>
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isLoading}
-              className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isLoading ? "Atualizando…" : "Atualizar"}
-            </button>
           </div>
         </header>
 
@@ -259,7 +257,7 @@ export function PdvCashPanel({
           </p>
         )}
 
-        <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <dl className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <CashStat
             label="Fundo de troco"
             value={formatPdvCurrency(summary?.opening_amount ?? 0)}
@@ -287,7 +285,7 @@ export function PdvCashPanel({
             {Object.entries(summary.by_method).map(([method, amount]) => (
               <li
                 key={method}
-                className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600"
+                className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-600"
               >
                 {paymentMethodLabel(method) || method} ·{" "}
                 {formatPdvCurrency(amount)}
@@ -301,7 +299,7 @@ export function PdvCashPanel({
             {Object.entries(summary.by_card_brand).map(([brand, amount]) => (
               <li
                 key={brand}
-                className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700"
+                className="rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-indigo-700"
               >
                 {brand} · {formatPdvCurrency(amount)}
               </li>
@@ -309,13 +307,13 @@ export function PdvCashPanel({
           </ul>
         )}
 
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
           {!isOpen && (
             <button
               type="button"
               onClick={() => openDialog({ kind: "open" })}
               disabled={isBusy || Boolean(state?.migration_required)}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-9 items-center justify-center rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
             >
               Abrir caixa
             </button>
@@ -326,7 +324,7 @@ export function PdvCashPanel({
                 type="button"
                 onClick={() => openDialog({ kind: "movement", type: "sangria" })}
                 disabled={isBusy}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Sangria
               </button>
@@ -336,7 +334,7 @@ export function PdvCashPanel({
                   openDialog({ kind: "movement", type: "suprimento" })
                 }
                 disabled={isBusy}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Suprimento
               </button>
@@ -344,32 +342,86 @@ export function PdvCashPanel({
                 type="button"
                 onClick={() => openDialog({ kind: "close" })}
                 disabled={isBusy}
-                className="rounded-lg border border-rose-300 px-3 py-1.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-rose-300 bg-white px-3 text-sm font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Fechar caixa
               </button>
             </>
           )}
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-4 w-4"
+              >
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+              Histórico
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isLoading}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`}
+              >
+                <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" />
+                <path d="M3 21v-5h5" />
+                <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" />
+                <path d="M21 3v5h-5" />
+              </svg>
+              {isLoading ? "Atualizando…" : "Atualizar"}
+            </button>
+          </div>
         </div>
 
         {error && (
-          <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
+          <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
             {error}
           </p>
         )}
 
         {state?.last_closed && (
-          <p className="mt-3 text-[11px] text-slate-500">
-            Última conferência: {dateTimeLabel(state.last_closed.closed_at)} ·
-            contado{" "}
-            {formatPdvCurrency(state.last_closed.closing_amount ?? 0)} ·
-            esperado {formatPdvCurrency(state.last_closed.expected_amount ?? 0)}{" "}
+          <p className="mt-3 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] leading-relaxed text-slate-500">
+            Última conferência:{" "}
+            <span className="tabular-nums">
+              {dateTimeLabel(state.last_closed.closed_at)}
+            </span>{" "}
+            · contado{" "}
+            <span className="font-medium tabular-nums text-slate-700">
+              {formatPdvCurrency(state.last_closed.closing_amount ?? 0)}
+            </span>{" "}
+            · esperado{" "}
+            <span className="font-medium tabular-nums text-slate-700">
+              {formatPdvCurrency(state.last_closed.expected_amount ?? 0)}
+            </span>{" "}
             ·{" "}
             <span
               className={
                 (state.last_closed.difference_amount ?? 0) === 0
-                  ? "font-semibold text-emerald-700"
-                  : "font-semibold text-rose-700"
+                  ? "font-semibold tabular-nums text-emerald-700"
+                  : "font-semibold tabular-nums text-rose-700"
               }
             >
               diferença{" "}
@@ -405,31 +457,31 @@ export function PdvCashPanel({
                 onChange={(event) => setAmountInput(event.target.value)}
                 placeholder="0,00"
                 autoFocus
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-right text-lg font-semibold text-slate-900 outline-none focus:border-slate-500"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-right text-lg font-semibold tabular-nums text-slate-900 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
               />
             </label>
 
             {dialog.kind === "close" && (
-              <dl className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-                <div className="flex justify-between">
+              <dl className="mt-3 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                <div className="flex items-center justify-between gap-3">
                   <dt>Esperado na gaveta</dt>
-                  <dd className="font-semibold text-slate-900">
+                  <dd className="font-semibold tabular-nums text-slate-900">
                     {formatPdvCurrency(expectedCash)}
                   </dd>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <dt>Contado</dt>
-                  <dd className="font-semibold text-slate-900">
+                  <dd className="font-semibold tabular-nums text-slate-900">
                     {formatPdvCurrency(countedCash)}
                   </dd>
                 </div>
-                <div className="flex justify-between border-t border-slate-200 pt-1">
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-1.5">
                   <dt>{difference >= 0 ? "Sobra" : "Falta"}</dt>
                   <dd
                     className={
                       difference === 0
-                        ? "font-bold text-emerald-700"
-                        : "font-bold text-rose-700"
+                        ? "font-bold tabular-nums text-emerald-700"
+                        : "font-bold tabular-nums text-rose-700"
                     }
                   >
                     {formatPdvCurrency(Math.abs(difference))}
@@ -456,7 +508,7 @@ export function PdvCashPanel({
                     ? "Ex.: turno da noite"
                     : "Ex.: troco para o almoço"
                 }
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
               />
             </label>
 
@@ -470,7 +522,7 @@ export function PdvCashPanel({
               <button
                 type="button"
                 onClick={closeDialog}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1"
               >
                 Cancelar
               </button>
@@ -478,7 +530,7 @@ export function PdvCashPanel({
                 type="button"
                 onClick={() => void submit()}
                 disabled={isSubmitting || isBusy}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting ? "Enviando…" : copy.action}
               </button>
@@ -505,7 +557,7 @@ function CashStat({
 }) {
   return (
     <div
-      className={`rounded-xl border p-2 ${
+      className={`rounded-xl border p-2.5 ${
         highlight
           ? "border-emerald-200 bg-emerald-50"
           : "border-slate-200 bg-slate-50"
@@ -513,13 +565,15 @@ function CashStat({
     >
       <dt className="text-[11px] font-medium text-slate-500">{label}</dt>
       <dd
-        className={`text-sm font-bold ${
+        className={`mt-0.5 text-sm font-bold tabular-nums ${
           highlight ? "text-emerald-700" : "text-slate-900"
         }`}
       >
         {value}
       </dd>
-      {hint && <dd className="text-[10px] text-slate-500">{hint}</dd>}
+      {hint && (
+        <dd className="text-[10px] tabular-nums text-slate-500">{hint}</dd>
+      )}
     </div>
   );
 }

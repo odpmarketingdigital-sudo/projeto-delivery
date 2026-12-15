@@ -29,6 +29,7 @@ import {
   type EstimatedDeliveryWindow,
 } from "@/lib/deliveryEstimate";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
+import { requestOrderPrint } from "@/lib/printClient";
 
 interface OrderDetailsModalProps {
   order: PanelOrder;
@@ -229,6 +230,40 @@ function ThermalReceipt({
   );
 }
 
+/**
+ * Portal de impressão térmica do pedido.
+ *
+ * Fica montado em `document.body` com as classes `thermal-print-root` /
+ * `thermal-receipt*`: fora da impressão permanece oculto (`app/globals.css`) e,
+ * ao chamar `window.print()`, apenas o cupom é enviado à impressora. É
+ * reutilizado pelo modal de detalhes e pela visão em lista (`OrdersTable`).
+ */
+export function OrderReceiptPortal({
+  order,
+  shortNumber,
+  establishmentName,
+  printWidth = "80",
+}: {
+  order: PanelOrder;
+  shortNumber: string;
+  establishmentName: string;
+  printWidth?: "58" | "80";
+}) {
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="thermal-print-root">
+      <div className={`thermal-receipt thermal-receipt--${printWidth}`}>
+        <ThermalReceipt
+          order={order}
+          shortNumber={shortNumber}
+          establishmentName={establishmentName}
+        />
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 type ModalTab = "detalhes" | "status" | "acoes";
 
 /**
@@ -387,6 +422,8 @@ export function OrderDetailsModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [printWidth, setPrintWidth] = useState<"58" | "80">("80");
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [printFeedback, setPrintFeedback] = useState<string | null>(null);
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -532,6 +569,32 @@ export function OrderDetailsModal({
     setActionError(null);
     setActionMessage(null);
     changeTab("acoes");
+  };
+
+  /**
+   * Impressão do cupom: tenta primeiro a fila ESC/POS (agente local). Sem
+   * setor ESC/POS habilitado/migração pendente, mantém o fluxo atual do
+   * navegador (`window.print()`), que imprime o portal `OrderReceiptPortal`.
+   */
+  const handlePrint = async () => {
+    if (isPrinting) return;
+    setIsPrinting(true);
+    setPrintFeedback(null);
+    try {
+      const outcome = await requestOrderPrint({
+        establishmentId: order.establishment_id,
+        orderId: order.id,
+        stationKey: "counter",
+        jobType: "order",
+      });
+      if (outcome.queued > 0) {
+        setPrintFeedback("Cupom enviado para a fila ESC/POS do agente local.");
+        return;
+      }
+      window.print();
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
   return (
@@ -1034,8 +1097,9 @@ export function OrderDetailsModal({
 
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/20 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    onClick={() => void handlePrint()}
+                    disabled={isPrinting}
+                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/20 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <svg
                       aria-hidden="true"
@@ -1051,8 +1115,16 @@ export function OrderDetailsModal({
                         d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0 1 10.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0 .229 2.523a1.125 1.125 0 0 1-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0 0 21 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 0 0-1.913-.247M6.34 18H5.25A2.25 2.25 0 0 1 3 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 0 1 1.913-.247m10.5 0a48.536 48.536 0 0 0-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5Z"
                       />
                     </svg>
-                    Imprimir cupom
+                    {isPrinting ? "Enviando…" : "Imprimir cupom"}
                   </button>
+                  {printFeedback && (
+                    <p
+                      role="status"
+                      className="mt-2 text-xs font-medium text-emerald-700"
+                    >
+                      {printFeedback}
+                    </p>
+                  )}
                 </SectionCard>
 
                 <SectionCard
@@ -1158,8 +1230,9 @@ export function OrderDetailsModal({
             <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/20 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                onClick={() => void handlePrint()}
+                disabled={isPrinting}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/20 transition hover:bg-yellow-300 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <svg
                   aria-hidden="true"
@@ -1175,7 +1248,7 @@ export function OrderDetailsModal({
                     d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0 1 10.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0 .229 2.523a1.125 1.125 0 0 1-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0 0 21 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 0 0-1.913-.247M6.34 18H5.25A2.25 2.25 0 0 1 3 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 0 1 1.913-.247m10.5 0a48.536 48.536 0 0 0-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5Z"
                   />
                 </svg>
-                Imprimir
+                {isPrinting ? "Enviando…" : "Imprimir"}
               </button>
 
               <button
@@ -1222,19 +1295,12 @@ export function OrderDetailsModal({
         </div>
       </div>
 
-      {typeof document !== "undefined" &&
-        createPortal(
-          <div className="thermal-print-root">
-            <div className={`thermal-receipt thermal-receipt--${printWidth}`}>
-              <ThermalReceipt
-                order={order}
-                shortNumber={shortNumber}
-                establishmentName={establishmentName}
-              />
-            </div>
-          </div>,
-          document.body
-        )}
+      <OrderReceiptPortal
+        order={order}
+        shortNumber={shortNumber}
+        establishmentName={establishmentName}
+        printWidth={printWidth}
+      />
     </>
   );
 }

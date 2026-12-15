@@ -10,6 +10,7 @@ import {
   type InStoreOrderItemInput,
 } from "@/lib/inStoreOrderItems";
 import { normalizeInStorePaymentMethod } from "@/lib/paymentLabels";
+import { enqueueAutoOrderPrintJobs } from "@/lib/printQueue";
 
 /**
  * POST /api/tables/orders — lançamento de pedido NO SALÃO.
@@ -251,8 +252,43 @@ export async function POST(request: Request) {
     updatedTable = (tableUpdate as TableRow | null) ?? null;
   }
 
+  // Impressão automática (best-effort): balcão/mesa entram como `pendente` e,
+  // quando configurado em `/painel/configuracoes`, geram cupom no Balcão/Caixa
+  // e/ou ficha na Cozinha. Falha/migração pendente nunca bloqueia o pedido.
+  let printQueued = false;
+  let printWarning: string | null = null;
+  const createdId =
+    typeof (created as { id?: unknown } | null)?.id === "string"
+      ? (created as { id: string }).id
+      : "";
+  if (createdId) {
+    try {
+      const printOutcome = await enqueueAutoOrderPrintJobs({
+        establishmentId,
+        orderId: createdId,
+        includeCounter: true,
+        includeKitchen: true,
+        context: { service_channel: channel },
+      });
+      printQueued = printOutcome.queued > 0;
+      printWarning = printOutcome.warning;
+    } catch (printError) {
+      printWarning =
+        "Pedido criado, mas não foi possível enfileirar a impressão ESC/POS.";
+      console.warn(
+        "[tables/orders] Falha ao enfileirar impressão ESC/POS:",
+        printError
+      );
+    }
+  }
+
   return NextResponse.json(
-    { order: created, table: updatedTable },
+    {
+      order: created,
+      table: updatedTable,
+      print_queued: printQueued,
+      print_warning: printWarning,
+    },
     { status: 201 }
   );
 }

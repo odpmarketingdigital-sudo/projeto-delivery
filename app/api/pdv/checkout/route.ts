@@ -7,6 +7,7 @@ import {
   type CashAdminClient,
 } from "@/lib/cashRegister";
 import { buildInStoreOrderItems } from "@/lib/inStoreOrderItems";
+import { enqueueAutoOrderPrintJobs } from "@/lib/printQueue";
 import {
   computePdvDiscount,
   formatPdvSenha,
@@ -530,6 +531,43 @@ export async function POST(request: Request) {
     }
   }
 
+  // ---- 10) Fila de impressão ESC/POS (automática, best-effort) --------------
+  // Segue a configuração de `/painel/configuracoes` (Impressão & Agente Local).
+  // Sem setor habilitado/migração pendente nada é enfileirado e o painel usa o
+  // fallback do navegador (`window.print()`), preservando o fluxo atual.
+  let printQueued = false;
+  let printWarning: string | null = null;
+  try {
+    const printOutcome = await enqueueAutoOrderPrintJobs({
+      establishmentId,
+      orderId,
+      includeCounter: true,
+      includeKitchen: sendToKitchen,
+      context: {
+        senha,
+        service_channel: channel,
+        payments: plan.payments.map((payment) => ({
+          method: payment.method,
+          amount: payment.amount,
+          card_type: payment.cardType ?? null,
+          card_brand: payment.cardBrand ?? null,
+        })),
+        received: plan.received,
+        change: plan.change,
+        cash_warning: cashWarning,
+      },
+    });
+    printQueued = printOutcome.queued > 0;
+    printWarning = printOutcome.warning;
+  } catch (printError) {
+    printWarning =
+      "Venda registrada, mas não foi possível enfileirar a impressão ESC/POS.";
+    console.warn(
+      "[pdv] Falha ao enfileirar impressão ESC/POS:",
+      printError
+    );
+  }
+
   const result: PdvCheckoutResult = {
     order_id: orderId,
     order_number: `#${orderId.slice(0, 8)}`,
@@ -561,6 +599,8 @@ export async function POST(request: Request) {
     change_for: plan.changeFor,
     cash_register_id: cashRegisterId,
     cash_warning: cashWarning,
+    print_queued: printQueued,
+    print_warning: printWarning,
   };
 
   return NextResponse.json(result, { status: 201 });

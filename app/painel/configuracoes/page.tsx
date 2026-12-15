@@ -94,6 +94,7 @@ import {
   type PixKeyType,
 } from "@/lib/pix/brcode";
 import { WaiterModeCard } from "./WaiterModeCard";
+import { PrintSettingsCard } from "./PrintSettingsCard";
 
 const STORAGE_BUCKET = "products";
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -2941,6 +2942,9 @@ export default function ConfiguracoesIdentidade() {
             20261203000001). O cadastro é do dono; a entrada no modo acontece
             em /painel/garcom. */}
         <WaiterModeCard establishmentId={selectedId} />
+
+        {/* Impressão térmica + fila ESC/POS consumida pelo agente local */}
+        <PrintSettingsCard establishmentId={selectedId} />
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {VISUAL_FIELDS.map((field) => {

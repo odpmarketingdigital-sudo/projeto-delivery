@@ -2,6 +2,7 @@ import { NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { evaluateStoreEligibility } from "@/lib/storeEligibility";
 import { dispatchOrderWebhook } from "@/lib/integrations/webhookDispatcher";
+import { enqueueAutoOrderPrintJobs } from "@/lib/printQueue";
 import { dispatchOrderToOpenDelivery } from "@/lib/openDelivery/dispatcher";
 import { webhookEventForOrderStatus } from "@/lib/integrations/webhookEvents";
 import {
@@ -2399,6 +2400,30 @@ export async function PUT(request: Request) {
         orderId: webhookOrderId,
         event: webhookEvent,
       });
+    });
+  }
+
+  // Ficha da Cozinha automática ao entrar em produção (`preparando`), quando
+  // configurada em `/painel/configuracoes`. O `dedupe` interno evita duplicar
+  // a ficha já enfileirada na criação do pedido de balcão/PDV. Best-effort:
+  // falha/migração pendente nunca derruba a mudança de status.
+  if (currentStatus !== nextStatus && nextStatus === "preparando") {
+    const kitchenOrderId = id;
+    const kitchenEstablishmentId = existing.establishment_id;
+    after(async () => {
+      try {
+        await enqueueAutoOrderPrintJobs({
+          establishmentId: kitchenEstablishmentId,
+          orderId: kitchenOrderId,
+          includeCounter: false,
+          includeKitchen: true,
+        });
+      } catch (printError) {
+        console.warn(
+          `[orders] Falha ao enfileirar ficha da cozinha do pedido ${kitchenOrderId}:`,
+          printError
+        );
+      }
     });
   }
 

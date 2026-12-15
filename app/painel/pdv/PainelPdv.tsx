@@ -7,6 +7,8 @@ import {
   type InStoreOrderLine,
 } from "@/app/painel/mesas/InStoreProductModal";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import { buildMenuOptionGroups } from "@/lib/optionGroups";
+import { requestOrderPrint } from "@/lib/printClient";
 import {
   IN_STORE_PAYMENT_OPTIONS,
   inStoreCardType,
@@ -96,6 +98,18 @@ interface PdvPaymentRow {
 /** Teto de quantidade por linha (mesmo limite aceito pela API). */
 const MAX_LINE_QUANTITY = 99;
 
+/** Campo de texto padrão do checkout (foco emerald consistente). */
+const PDV_FIELD_CLASS =
+  "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20";
+
+/** Campo compacto (número, UF, CEP, complemento). */
+const PDV_FIELD_SMALL_CLASS =
+  "rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20";
+
+/** Select padrão do checkout. */
+const PDV_SELECT_CLASS =
+  "rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm text-slate-700 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20";
+
 /** Chave única de uma linha do carrinho. */
 function createLineKey(productId: string): string {
   return `${productId}-${Date.now().toString(36)}-${Math.random()
@@ -184,6 +198,8 @@ export function PainelPdv() {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [isLoadingTables, setIsLoadingTables] = useState(false);
   const [tablesError, setTablesError] = useState<string | null>(null);
+  /** Quantidade de mesas fora de "livre" (null = ainda não disponível). */
+  const [openTablesCount, setOpenTablesCount] = useState<number | null>(null);
   const [tableId, setTableId] = useState("");
   /** Canal Mesa: lançar na comanda (padrão) x receber agora. */
   const [payOnAccount, setPayOnAccount] = useState(true);
@@ -205,6 +221,7 @@ export function PainelPdv() {
   /** Bobina da térmica (58 mm = cupom estreito). */
   const [printWidth, setPrintWidth] = useState<"58" | "80">("80");
   const [autoPrint, setAutoPrint] = useState(true);
+  const [isPrintingSale, setIsPrintingSale] = useState(false);
 
   /** Carrega o cardápio (produtos + adicionais + grupos) da loja. */
   useEffect(() => {
@@ -282,10 +299,14 @@ export function PainelPdv() {
     };
   }, [fetchCash]);
 
-  /** Carrega as mesas da loja (só quando o canal Mesa é escolhido). */
+  /**
+   * Carrega as mesas da loja: alimenta o seletor do canal Mesa e o contador
+   * de mesas em aberto exibido no botão do topo.
+   */
   const fetchTables = useCallback(async () => {
     if (!selectedId) return;
     setIsLoadingTables(true);
+    setOpenTablesCount(null);
     try {
       const res = await fetch(
         `/api/tables?establishment_id=${encodeURIComponent(selectedId)}`,
@@ -298,10 +319,15 @@ export function PainelPdv() {
       if (!res.ok) {
         throw new Error(data.error ?? "Falha ao carregar as mesas.");
       }
-      setTables(data.tables ?? []);
+      const list = data.tables ?? [];
+      setTables(list);
+      setOpenTablesCount(
+        list.filter((table) => table.status !== "livre").length
+      );
       setTablesError(null);
     } catch (err) {
       setTables([]);
+      setOpenTablesCount(null);
       setTablesError(err instanceof Error ? err.message : "Erro inesperado.");
     } finally {
       setIsLoadingTables(false);
@@ -309,7 +335,7 @@ export function PainelPdv() {
   }, [selectedId]);
 
   useEffect(() => {
-    if (channel !== "table" || !selectedId) return;
+    if (!selectedId) return;
     let active = true;
     (async () => {
       if (active) await fetchTables();
@@ -317,7 +343,7 @@ export function PainelPdv() {
     return () => {
       active = false;
     };
-  }, [channel, selectedId, fetchTables]);
+  }, [selectedId, fetchTables]);
 
   /** Nome da loja para o cabeçalho do cupom. */
   const establishmentName = useMemo(
@@ -361,6 +387,19 @@ export function PainelPdv() {
       );
     });
   }, [products, search, categoryFilter]);
+
+  /** Produtos que abrem grupos de adicionais no configurador. */
+  const productIdsWithOptions = useMemo(() => {
+    const addonGroups = menu?.addonGroups ?? [];
+    const addons = menu?.addons ?? [];
+    const ids = new Set<string>();
+    for (const product of products) {
+      if (buildMenuOptionGroups(product.id, addonGroups, addons).length > 0) {
+        ids.add(product.id);
+      }
+    }
+    return ids;
+  }, [menu, products]);
 
   // ---- Totais (pré-visualização com as mesmas funções do servidor) -------
   const subtotal = useMemo(
@@ -694,6 +733,7 @@ export function PainelPdv() {
       }));
 
       setLastSale({
+        orderId: result.order_id,
         orderNumber: result.order_number,
         senha: result.senha,
         createdAt: result.created_at,
@@ -723,6 +763,7 @@ export function PainelPdv() {
         cashWarning: result.cash_warning,
       });
 
+      const agentQueued = result.print_queued === true;
       setFeedback(
         `${result.senha ? `Senha ${result.senha} · ` : ""}Venda ${
           result.order_number
@@ -730,14 +771,18 @@ export function PainelPdv() {
           result.change > 0
             ? ` · troco ${formatPdvCurrency(result.change)}`
             : ""
-        }${result.cash_warning ? ` · ${result.cash_warning}` : ""}`
+        }${result.cash_warning ? ` · ${result.cash_warning}` : ""}${
+          agentQueued ? " · cupom na fila ESC/POS" : ""
+        }`
       );
 
       resetSale();
       void fetchCash();
+      if (channel === "table") void fetchTables();
 
-      // Impressão automática: espera o portal do cupom montar.
-      if (autoPrint) {
+      // Impressão automática: se o servidor já enfileirou o ESC/POS, não chama
+      // o navegador (evita cupom duplicado). Sem job, mantém o fallback atual.
+      if (autoPrint && !agentQueued) {
         window.setTimeout(() => {
           window.print();
         }, 300);
@@ -767,8 +812,50 @@ export function PainelPdv() {
     sendToKitchen,
     resetSale,
     fetchCash,
+    fetchTables,
     autoPrint,
   ]);
+
+  /**
+   * Reimpressão do último cupom: tenta a fila ESC/POS; sem setor ativo (ou em
+   * erro/migração pendente) mantém o fallback atual pelo navegador.
+   */
+  const handlePrintLastSale = useCallback(async () => {
+    if (!lastSale || isPrintingSale) return;
+    const sale = lastSale;
+    if (sale.orderId) {
+      setIsPrintingSale(true);
+      try {
+        const outcome = await requestOrderPrint({
+          establishmentId: selectedId,
+          orderId: sale.orderId,
+          stationKey: "counter",
+          jobType: "order",
+          context: {
+            senha: sale.senha,
+            service_channel: sale.serviceChannel,
+            payments: sale.payments.map((payment) => ({
+              method: payment.method,
+              amount: payment.amount,
+              card_type: payment.cardType,
+              card_brand: payment.cardBrand,
+            })),
+            received: sale.received,
+            change: sale.change,
+            delivery_address: sale.deliveryAddress,
+            cash_warning: sale.cashWarning,
+          },
+        });
+        if (outcome.queued > 0) {
+          setFeedback("Cupom enviado para a fila ESC/POS do agente local.");
+          return;
+        }
+      } finally {
+        setIsPrintingSale(false);
+      }
+    }
+    window.print();
+  }, [lastSale, selectedId, isPrintingSale]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -802,7 +889,7 @@ export function PainelPdv() {
                   value={selectedId ?? ""}
                   onChange={(event) => select(event.target.value)}
                   disabled={isLoadingEst || establishments.length === 0}
-                  className="min-w-56 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-amber-500 disabled:opacity-60"
+                  className="min-w-56 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
                 >
                   {establishments.map((est) => (
                     <option key={est.id} value={est.id}>
@@ -817,9 +904,40 @@ export function PainelPdv() {
               type="button"
               onClick={() => setIsTablesOpen(true)}
               disabled={!selectedId}
-              className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+              title={
+                openTablesCount === null
+                  ? "Mesas em aberto"
+                  : `${openTablesCount} mesa(s) em aberto`
+              }
+              className="group inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-800 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Mesas em aberto
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-5 w-5 shrink-0 text-emerald-600 transition group-hover:text-emerald-700"
+              >
+                <rect x="4" y="4" width="7" height="7" rx="1.5" />
+                <rect x="13" y="4" width="7" height="7" rx="1.5" />
+                <rect x="4" y="13" width="7" height="7" rx="1.5" />
+                <rect x="13" y="13" width="7" height="7" rx="1.5" />
+              </svg>
+              <span className="whitespace-nowrap">Mesas em aberto</span>
+              {openTablesCount !== null && (
+                <span
+                  className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ring-1 ring-inset ${
+                    openTablesCount > 0
+                      ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                      : "bg-slate-100 text-slate-500 ring-slate-200"
+                  }`}
+                >
+                  {openTablesCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -853,45 +971,61 @@ export function PainelPdv() {
         )}
 
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Cardápio</h2>
-              <input
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Buscar item…"
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-500 sm:w-64"
-              />
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Cardápio</h2>
+                {!isLoadingMenu && !menuError && (
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
+                    {visibleProducts.length} item(ns)
+                  </span>
+                )}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.2-3.2" />
+                </svg>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Buscar item…"
+                  aria-label="Buscar item no cardápio"
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                />
+              </div>
             </div>
 
             {categoryChips.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setCategoryFilter("all")}
-                  className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                    categoryFilter === "all"
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
-                >
-                  Todos
-                </button>
-                {categoryChips.map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => setCategoryFilter(chip.id)}
-                    className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                      categoryFilter === chip.id
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
-                  >
-                    {chip.name}
-                  </button>
-                ))}
+                {[{ id: "all", name: "Todos" }, ...categoryChips].map((chip) => {
+                  const active = categoryFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(chip.id)}
+                      aria-pressed={active}
+                      className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                        active
+                          ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {chip.name}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -902,177 +1036,230 @@ export function PainelPdv() {
             ) : isLoadingMenu ? (
               <p className="mt-3 text-sm text-slate-500">Carregando cardápio…</p>
             ) : visibleProducts.length === 0 ? (
-              <p className="mt-3 rounded-xl bg-slate-50 p-4 text-center text-sm text-slate-500">
+              <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-sm text-slate-500">
                 Nenhum item disponível para os filtros escolhidos.
               </p>
             ) : (
               <ul className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                {visibleProducts.map((product) => (
-                  <li key={product.id}>
-                    <button
-                      type="button"
-                      onClick={() => setConfiguring(product)}
-                      className="flex h-full w-full flex-col justify-between gap-1 rounded-xl border border-slate-200 p-2.5 text-left transition hover:border-emerald-400 hover:bg-emerald-50"
-                    >
-                      <span className="line-clamp-2 text-sm font-semibold text-slate-900">
-                        {product.name}
-                      </span>
-                      <span className="text-xs font-bold text-emerald-700">
-                        {formatPdvCurrency(Number(product.price) || 0)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {visibleProducts.map((product) => {
+                  const hasOptions = productIdsWithOptions.has(product.id);
+                  const stock =
+                    product.track_stock === true
+                      ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
+                      : null;
+                  return (
+                    <li key={product.id} className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setConfiguring(product)}
+                        className="group flex h-full w-full flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition duration-150 hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-1 active:translate-y-0"
+                      >
+                        <span className="line-clamp-2 text-sm font-semibold leading-snug text-slate-900 transition group-hover:text-emerald-800">
+                          {product.name}
+                        </span>
+                        {(hasOptions || stock !== null) && (
+                          <span className="flex flex-wrap items-center gap-1">
+                            {hasOptions && (
+                              <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                + adicionais
+                              </span>
+                            )}
+                            {stock !== null && (
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                  stock <= 5
+                                    ? "bg-amber-50 text-amber-700"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                estoque {stock}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        <span className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                          <span className="text-sm font-bold tabular-nums text-emerald-700">
+                            {formatPdvCurrency(Number(product.price) || 0)}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold leading-none text-white opacity-0 transition group-hover:opacity-100"
+                          >
+                            +
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
 
-          <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <header className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Venda atual
-              </h2>
-              <span className="text-xs text-slate-500">
+          <section className="flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <header className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Venda atual
+                </h2>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Revise os itens, o pagamento e finalize.
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
                 {lines.length} item(ns)
               </span>
             </header>
 
-            {lines.length === 0 ? (
-              <p className="rounded-xl bg-slate-50 p-4 text-center text-sm text-slate-500">
-                Toque em um item do cardápio para começar a venda.
-              </p>
-            ) : (
-              <ul className="space-y-2">
-                {lines.map((line) => (
-                  <li
-                    key={line.key}
-                    className="rounded-xl border border-slate-200 p-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-900">
-                          {line.name}
-                        </p>
-                        {line.halfHalfFlavorIds.length === 2 && (
-                          <p className="text-[11px] text-slate-500">
-                            {line.halfHalfLabel}
-                          </p>
-                        )}
-                        {line.addons.length > 0 && (
-                          <p className="text-[11px] text-slate-500">
-                            {line.addons.map((addon) => addon.name).join(", ")}
-                          </p>
-                        )}
-                        {line.notes.trim() && (
-                          <p className="text-[11px] text-amber-700">
-                            Obs: {line.notes}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => changeQuantity(line.key, -1)}
-                          aria-label={`Diminuir ${line.name}`}
-                          className="h-7 w-7 rounded-lg border border-slate-300 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-                        >
-                          −
-                        </button>
-                        <span className="w-6 text-center text-sm font-semibold text-slate-900">
-                          {line.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => changeQuantity(line.key, 1)}
-                          aria-label={`Aumentar ${line.name}`}
-                          className="h-7 w-7 rounded-lg border border-slate-300 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-xs">
-                      <span className="text-slate-500">
-                        {formatPdvCurrency(lineUnitPrice(line))} un.
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-slate-900">
-                          {formatPdvCurrency(
-                            lineUnitPrice(line) * line.quantity
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(line.key)}
-                          className="text-rose-600 hover:underline"
-                        >
-                          remover
-                        </button>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {/* ---- Canal de atendimento ---- */}
-            <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Canal de atendimento
-              </p>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                {PDV_SERVICE_CHANNEL_OPTIONS.map((option) => {
-                  const active = channel === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => setChannel(option.value)}
-                      aria-pressed={active}
-                      className={`rounded-xl border px-2 py-2 text-xs font-semibold transition ${
-                        active
-                          ? "border-emerald-500 bg-emerald-50 text-emerald-800"
-                          : "border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50"
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {channelOption && (
-                <p className="mt-1 text-[11px] text-slate-500">
-                  {channelOption.description}
+            {/* ---- Itens ---- */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+              {lines.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-200 bg-white p-4 text-center text-sm text-slate-500">
+                  Toque em um item do cardápio para começar a venda.
                 </p>
+              ) : (
+                <ul className="space-y-2">
+                  {lines.map((line) => (
+                    <li
+                      key={line.key}
+                      className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="break-words text-sm font-semibold leading-snug text-slate-900">
+                            {line.name}
+                          </p>
+                          {line.halfHalfFlavorIds.length === 2 && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                              {line.halfHalfLabel}
+                            </p>
+                          )}
+                          {line.addons.length > 0 && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                              {line.addons
+                                .map((addon) => addon.name)
+                                .join(", ")}
+                            </p>
+                          )}
+                          {line.notes.trim() && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-amber-700">
+                              Obs: {line.notes}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => changeQuantity(line.key, -1)}
+                            aria-label={`Diminuir ${line.name}`}
+                            className="h-6 w-6 rounded-md bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                          >
+                            −
+                          </button>
+                          <span className="w-6 text-center text-sm font-semibold tabular-nums text-slate-900">
+                            {line.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => changeQuantity(line.key, 1)}
+                            aria-label={`Aumentar ${line.name}`}
+                            className="h-6 w-6 rounded-md bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-slate-100 pt-2 text-xs">
+                        <span className="tabular-nums text-slate-500">
+                          {formatPdvCurrency(lineUnitPrice(line))} un.
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold tabular-nums text-slate-900">
+                            {formatPdvCurrency(
+                              lineUnitPrice(line) * line.quantity
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeLine(line.key)}
+                            aria-label={`Remover ${line.name}`}
+                            className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            remover
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
 
-            {/* ---- Cliente / endereço / mesa ---- */}
-            <div className="space-y-2">
-              <input
-                type="text"
-                value={customerName}
-                onChange={(event) => setCustomerName(event.target.value)}
-                placeholder={
-                  requiresAddress
-                    ? "Nome do cliente (obrigatório)"
-                    : "Nome do cliente (opcional)"
-                }
-                aria-label="Nome do cliente"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
-              />
+            {/* ---- Canal & cliente / endereço / mesa ---- */}
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Canal de atendimento
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {PDV_SERVICE_CHANNEL_OPTIONS.map((option) => {
+                    const active = channel === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setChannel(option.value)}
+                        aria-pressed={active}
+                        className={`flex min-h-10 items-center justify-center rounded-lg border px-2 py-2 text-center text-xs font-semibold leading-tight transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                          active
+                            ? "border-emerald-500 bg-white text-emerald-800 shadow-sm ring-1 ring-emerald-500/20"
+                            : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300 hover:bg-white"
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {channelOption && (
+                  <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                    {channelOption.description}
+                  </p>
+                )}
+              </div>
+
+              {/* ---- Cliente / endereço / mesa ---- */}
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Cliente
+                </p>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(event) => setCustomerName(event.target.value)}
+                  placeholder={
+                    requiresAddress
+                      ? "Nome do cliente (obrigatório)"
+                      : "Nome do cliente (opcional)"
+                  }
+                  aria-label="Nome do cliente"
+                  className={`w-full ${PDV_FIELD_CLASS}`}
+                />
 
               {requiresAddress && (
-                <>
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Entrega
+                  </p>
                   <input
                     type="tel"
                     value={customerPhone}
                     onChange={(event) => setCustomerPhone(event.target.value)}
                     placeholder="Telefone do cliente (obrigatório)"
                     aria-label="Telefone do cliente"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                    className={`w-full ${PDV_FIELD_CLASS}`}
                   />
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <input
                       type="text"
                       value={address.street ?? ""}
@@ -1081,7 +1268,7 @@ export function PainelPdv() {
                       }
                       placeholder="Rua (obrigatório)"
                       aria-label="Rua"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`min-w-0 flex-1 ${PDV_FIELD_CLASS}`}
                     />
                     <input
                       type="text"
@@ -1091,10 +1278,10 @@ export function PainelPdv() {
                       }
                       placeholder="Nº"
                       aria-label="Número"
-                      className="w-16 rounded-lg border border-slate-300 px-2 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`w-16 shrink-0 ${PDV_FIELD_SMALL_CLASS}`}
                     />
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <input
                       type="text"
                       value={address.neighborhood ?? ""}
@@ -1103,7 +1290,7 @@ export function PainelPdv() {
                       }
                       placeholder="Bairro (obrigatório)"
                       aria-label="Bairro"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`min-w-0 flex-1 ${PDV_FIELD_CLASS}`}
                     />
                     <input
                       type="text"
@@ -1113,7 +1300,7 @@ export function PainelPdv() {
                       }
                       placeholder="Compl."
                       aria-label="Complemento"
-                      className="w-24 rounded-lg border border-slate-300 px-2 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`w-24 shrink-0 ${PDV_FIELD_SMALL_CLASS}`}
                     />
                   </div>
                   <input
@@ -1124,9 +1311,9 @@ export function PainelPdv() {
                     }
                     placeholder="Ponto de referência (opcional)"
                     aria-label="Ponto de referência"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                    className={`w-full ${PDV_FIELD_CLASS}`}
                   />
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <input
                       type="text"
                       value={address.city ?? ""}
@@ -1135,7 +1322,7 @@ export function PainelPdv() {
                       }
                       placeholder="Cidade"
                       aria-label="Cidade"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`min-w-24 flex-1 ${PDV_FIELD_CLASS}`}
                     />
                     <input
                       type="text"
@@ -1145,7 +1332,7 @@ export function PainelPdv() {
                       }
                       placeholder="UF"
                       aria-label="UF"
-                      className="w-14 rounded-lg border border-slate-300 px-2 py-2 text-sm uppercase outline-none focus:border-slate-500"
+                      className={`w-14 shrink-0 uppercase ${PDV_FIELD_SMALL_CLASS}`}
                     />
                     <input
                       type="text"
@@ -1155,10 +1342,10 @@ export function PainelPdv() {
                       }
                       placeholder="CEP"
                       aria-label="CEP"
-                      className="w-24 rounded-lg border border-slate-300 px-2 py-2 text-sm outline-none focus:border-slate-500"
+                      className={`w-24 shrink-0 ${PDV_FIELD_SMALL_CLASS}`}
                     />
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 pt-0.5">
                     <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       Taxa
                     </span>
@@ -1171,28 +1358,35 @@ export function PainelPdv() {
                       }
                       placeholder="Taxa de entrega (R$)"
                       aria-label="Taxa de entrega"
-                      className="w-36 rounded-lg border border-slate-300 px-3 py-2 text-right text-sm outline-none focus:border-slate-500"
+                      className={`ml-auto w-36 shrink-0 text-right tabular-nums ${PDV_FIELD_CLASS}`}
                     />
                   </div>
                   {isPdvAddressComplete(address) ? (
-                    <p className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">
+                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] leading-snug text-slate-600">
                       {formatPdvAddress(address)}
                     </p>
                   ) : (
-                    <p className="rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">
                       Informe rua, número e bairro para entregar.
                     </p>
                   )}
-                </>
+                </div>
               )}
 
               {channel === "table" && (
-                <>
+                <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                  <label
+                    htmlFor="pdv-mesa-select"
+                    className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                  >
+                    Mesa
+                  </label>
                   <select
+                    id="pdv-mesa-select"
                     value={tableId}
                     onChange={(event) => setTableId(event.target.value)}
                     aria-label="Mesa da venda"
-                    className="w-full rounded-lg border border-slate-300 px-2 py-2 text-sm text-slate-700 outline-none focus:border-slate-500"
+                    className={`w-full ${PDV_SELECT_CLASS}`}
                   >
                     <option value="">
                       {isLoadingTables
@@ -1213,59 +1407,73 @@ export function PainelPdv() {
                       {tablesError}
                     </p>
                   )}
-                  <label className="flex items-center gap-2 text-xs text-slate-600">
+                  <label className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-xs leading-snug text-slate-600">
                     <input
                       type="checkbox"
                       checked={payOnAccount}
                       onChange={(event) => setPayOnAccount(event.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300"
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600"
                     />
-                    Lançar na comanda (pagar no fechamento da conta)
+                    <span>
+                      Lançar na comanda{" "}
+                      <span className="text-slate-500">
+                        (pagar no fechamento da conta)
+                      </span>
+                    </span>
                   </label>
-                </>
+                </div>
               )}
+              </div>
             </div>
 
-            {/* ---- Desconto ---- */}
-            <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-2">
-              <select
-                value={discountType}
-                onChange={(event) =>
-                  setDiscountType(
-                    event.target.value === "percent" ? "percent" : "value"
-                  )
-                }
-                aria-label="Tipo de desconto"
-                className="rounded-lg border border-slate-300 px-2 py-2 text-sm text-slate-700 outline-none focus:border-slate-500"
-              >
-                <option value="value">R$</option>
-                <option value="percent">%</option>
-              </select>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={discountInput}
-                onChange={(event) => setDiscountInput(event.target.value)}
-                placeholder={
-                  discountType === "percent" ? "Desconto (%)" : "Desconto (R$)"
-                }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
-              />
-            </div>
-
-            {/* ---- Pagamento (a comanda da mesa pode ficar para o fechamento) ---- */}
-            {showPayments && (
-            <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Pagamento
-              </p>
-              <ul className="space-y-2">
-                {payments.map((row) => (
-                  <li
-                    key={row.key}
-                    className="rounded-xl border border-slate-200 p-1.5"
+            {/* ---- Desconto & pagamento ---- */}
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Desconto
+                </p>
+                <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-2">
+                  <select
+                    value={discountType}
+                    onChange={(event) =>
+                      setDiscountType(
+                        event.target.value === "percent" ? "percent" : "value"
+                      )
+                    }
+                    aria-label="Tipo de desconto"
+                    className={`w-full ${PDV_SELECT_CLASS}`}
                   >
-                    <div className="flex items-center gap-1.5">
+                    <option value="value">R$</option>
+                    <option value="percent">%</option>
+                  </select>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={discountInput}
+                    onChange={(event) => setDiscountInput(event.target.value)}
+                    placeholder={
+                      discountType === "percent"
+                        ? "Desconto (%)"
+                        : "Desconto (R$)"
+                    }
+                    className={`w-full tabular-nums ${PDV_FIELD_CLASS}`}
+                  />
+                </div>
+              </div>
+
+              {/* ---- Pagamento (a comanda da mesa pode ficar para o fechamento) ---- */}
+              {showPayments && (
+                <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Pagamento
+                  </p>
+                  <ul className="space-y-2">
+                    {payments.map((row) => (
+                      <li
+                        key={row.key}
+                        className="rounded-lg border border-slate-200 bg-white p-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                      >
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <select
                         value={row.method}
                         onChange={(event) =>
@@ -1275,7 +1483,7 @@ export function PainelPdv() {
                           )
                         }
                         aria-label="Forma de pagamento"
-                        className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-2 text-sm text-slate-700 outline-none focus:border-slate-500"
+                        className={`min-w-[120px] flex-1 ${PDV_SELECT_CLASS}`}
                       >
                         {IN_STORE_PAYMENT_OPTIONS.map((option) => (
                           <option key={option.value} value={option.value}>
@@ -1294,13 +1502,14 @@ export function PainelPdv() {
                         }
                         placeholder="0,00"
                         aria-label="Valor recebido"
-                        className="w-24 rounded-lg border border-slate-300 px-2 py-2 text-right text-sm font-semibold outline-none focus:border-slate-500"
+                        className={`w-24 shrink-0 text-right font-semibold tabular-nums ${PDV_FIELD_SMALL_CLASS}`}
                       />
                       <button
                         type="button"
                         onClick={() => fillRemaining(row.key)}
                         title="Preencher com o que falta"
-                        className="h-9 w-9 rounded-lg border border-slate-300 text-sm font-bold text-slate-600 transition hover:bg-slate-100"
+                        aria-label="Preencher com o que falta"
+                        className="h-9 w-9 shrink-0 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
                       >
                         =
                       </button>
@@ -1309,7 +1518,8 @@ export function PainelPdv() {
                           type="button"
                           onClick={() => removePaymentRow(row.key)}
                           aria-label="Remover forma de pagamento"
-                          className="text-lg text-rose-600 transition hover:text-rose-700"
+                          title="Remover forma de pagamento"
+                          className="flex h-9 w-7 shrink-0 items-center justify-center rounded-lg text-lg leading-none text-rose-600 transition hover:bg-rose-50 hover:text-rose-700"
                         >
                           ×
                         </button>
@@ -1317,7 +1527,7 @@ export function PainelPdv() {
                     </div>
 
                     {row.method === "dinheiro" && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-2">
                         <span className="text-[11px] text-slate-500">
                           Recebido:
                         </span>
@@ -1327,7 +1537,7 @@ export function PainelPdv() {
                             type="button"
                             onClick={() => applyQuickCash(row.key, amount)}
                             title={`Cliente entregou R$ ${amount},00`}
-                            className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100"
+                            className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold tabular-nums text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
                           >
                             R$ {amount}
                           </button>
@@ -1336,7 +1546,7 @@ export function PainelPdv() {
                     )}
 
                     {inStoreCardType(row.method) && (
-                      <div className="mt-1.5 flex items-center gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
                         <select
                           value={row.cardBrandOption}
                           onChange={(event) =>
@@ -1345,7 +1555,7 @@ export function PainelPdv() {
                             })
                           }
                           aria-label="Bandeira do cartão"
-                          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-slate-500"
+                          className={`min-w-[140px] flex-1 text-xs ${PDV_SELECT_CLASS}`}
                         >
                           <option value={PDV_CARD_BRAND_NONE}>
                             Bandeira (opcional)
@@ -1368,7 +1578,7 @@ export function PainelPdv() {
                             }
                             placeholder="Bandeira"
                             aria-label="Nome da bandeira"
-                            className="w-28 rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none focus:border-slate-500"
+                            className={`w-28 shrink-0 text-xs ${PDV_FIELD_SMALL_CLASS}`}
                           />
                         )}
                       </div>
@@ -1379,56 +1589,71 @@ export function PainelPdv() {
               <button
                 type="button"
                 onClick={addPaymentRow}
-                className="mt-2 text-xs font-semibold text-emerald-700 hover:underline"
+                className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white/60 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 + outra forma de pagamento
               </button>
             </div>
             )}
+            </div>
 
             {/* ---- Totais ---- */}
-            <dl className="space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
-              <div className="flex justify-between text-slate-600">
+            <dl className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+              <div className="flex items-center justify-between gap-3 text-slate-600">
                 <dt>Subtotal</dt>
-                <dd>{formatPdvCurrency(subtotal)}</dd>
+                <dd className="font-medium tabular-nums text-slate-800">
+                  {formatPdvCurrency(subtotal)}
+                </dd>
               </div>
               {discount > 0 && (
-                <div className="flex justify-between text-emerald-700">
+                <div className="flex items-center justify-between gap-3 text-emerald-700">
                   <dt>Desconto</dt>
-                  <dd>-{formatPdvCurrency(discount)}</dd>
+                  <dd className="font-medium tabular-nums">
+                    -{formatPdvCurrency(discount)}
+                  </dd>
                 </div>
               )}
               {deliveryFee > 0 && (
-                <div className="flex justify-between text-slate-600">
+                <div className="flex items-center justify-between gap-3 text-slate-600">
                   <dt>Taxa de entrega</dt>
-                  <dd>{formatPdvCurrency(deliveryFee)}</dd>
+                  <dd className="font-medium tabular-nums text-slate-800">
+                    {formatPdvCurrency(deliveryFee)}
+                  </dd>
                 </div>
               )}
-              <div className="flex justify-between border-t border-slate-200 pt-1 text-base font-bold text-slate-900">
+              <div className="mt-1 flex items-center justify-between gap-3 border-t border-slate-200 pt-2 text-base font-bold text-slate-900">
                 <dt>Total</dt>
-                <dd>{formatPdvCurrency(total)}</dd>
+                <dd className="tabular-nums">{formatPdvCurrency(total)}</dd>
               </div>
               {planTotal > 0 && (
                 <>
-                  <div className="flex justify-between text-xs text-slate-500">
+                  <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
                     <dt>Recebido</dt>
-                    <dd>{formatPdvCurrency(enteredTotal)}</dd>
+                    <dd className="font-medium tabular-nums text-slate-700">
+                      {formatPdvCurrency(enteredTotal)}
+                    </dd>
                   </div>
                   {enteredTotal + 0.005 < planTotal ? (
-                    <div className="flex justify-between text-xs font-semibold text-rose-700">
+                    <div className="flex items-center justify-between gap-3 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700">
                       <dt>Falta</dt>
-                      <dd>{formatPdvCurrency(missing)}</dd>
+                      <dd className="tabular-nums">
+                        {formatPdvCurrency(missing)}
+                      </dd>
                     </div>
                   ) : plan.change > 0 ? (
                     <>
-                      <div className="flex justify-between text-xs font-bold text-emerald-700">
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-700">
                         <dt>Troco</dt>
-                        <dd>{formatPdvCurrency(plan.change)}</dd>
+                        <dd className="tabular-nums">
+                          {formatPdvCurrency(plan.change)}
+                        </dd>
                       </div>
                       {plan.changeFor && plan.changeFor > 0 && (
-                        <div className="flex justify-between text-[11px] text-slate-500">
+                        <div className="flex items-center justify-between gap-3 px-1 text-[11px] text-slate-500">
                           <dt>Troco para</dt>
-                          <dd>{formatPdvCurrency(plan.changeFor)}</dd>
+                          <dd className="tabular-nums">
+                            {formatPdvCurrency(plan.changeFor)}
+                          </dd>
                         </div>
                       )}
                     </>
@@ -1436,40 +1661,50 @@ export function PainelPdv() {
                 </>
               )}
               {channel === "table" && payOnAccount && (
-                <p className="pt-1 text-[11px] text-amber-700">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">
                   Venda lançada na comanda: o pagamento entra no fechamento da
                   conta da mesa.
-                </p>
+                </div>
               )}
             </dl>
 
             {/* ---- Observação ---- */}
-            <textarea
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              placeholder="Observação da venda (opcional)"
-              aria-label="Observação da venda"
-              rows={2}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
-            />
-            <label className="flex items-center gap-2 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={sendToKitchen}
-                onChange={(event) => setSendToKitchen(event.target.checked)}
-                className="h-4 w-4 rounded border-slate-300"
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Observações
+              </p>
+              <textarea
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+                placeholder="Observação da venda (opcional)"
+                aria-label="Observação da venda"
+                rows={2}
+                className={`w-full resize-y ${PDV_FIELD_CLASS}`}
               />
-              Enviar para a cozinha (desmarque p/ item pronto, ex.: bebida)
-            </label>
+              <label className="flex items-start gap-2 text-xs leading-snug text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={sendToKitchen}
+                  onChange={(event) => setSendToKitchen(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600"
+                />
+                <span>
+                  Enviar para a cozinha{" "}
+                  <span className="text-slate-500">
+                    (desmarque p/ item pronto, ex.: bebida)
+                  </span>
+                </span>
+              </label>
+            </div>
 
             {cash && !cash.register && !cash.migration_required && (
-              <p className="rounded-xl border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">
                 Caixa fechado: a venda é concluída, mas não entra na gaveta.
               </p>
             )}
 
             {plan.error && lines.length > 0 && (
-              <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-800">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-snug text-amber-800">
                 {plan.error}
               </p>
             )}
@@ -1478,19 +1713,33 @@ export function PainelPdv() {
               type="button"
               onClick={() => void handleCheckout()}
               disabled={isSubmitting || lines.length === 0 || hasPaymentShortfall}
-              className="rounded-xl bg-emerald-600 px-4 py-3 text-base font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-700 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSubmitting
-                ? "Finalizando…"
-                : `Finalizar venda · ${formatPdvCurrency(total)}`}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-5 w-5 shrink-0"
+              >
+                <path d="m5 12 4 4L19 6" />
+              </svg>
+              <span className="text-center leading-tight tabular-nums">
+                {isSubmitting
+                  ? "Finalizando…"
+                  : `Finalizar venda · ${formatPdvCurrency(total)}`}
+              </span>
             </button>
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={resetSale}
                 disabled={lines.length === 0}
-                className="text-xs text-slate-500 transition hover:text-slate-800 hover:underline disabled:opacity-50"
+                className="rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
               >
                 Limpar venda
               </button>
@@ -1499,7 +1748,7 @@ export function PainelPdv() {
                   type="checkbox"
                   checked={autoPrint}
                   onChange={(event) => setAutoPrint(event.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300"
+                  className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
                 />
                 Imprimir ao finalizar
               </label>
@@ -1511,7 +1760,7 @@ export function PainelPdv() {
                   Última venda
                   {lastSale.senha ? ` · senha ${lastSale.senha}` : ""}
                 </p>
-                <p className="mt-0.5">
+                <p className="mt-1 tabular-nums">
                   Pedido {lastSale.orderNumber} ·{" "}
                   {formatPdvCurrency(lastSale.total)}
                   {lastSale.change > 0
@@ -1521,10 +1770,11 @@ export function PainelPdv() {
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white transition hover:bg-emerald-700"
+                    onClick={() => void handlePrintLastSale()}
+                    disabled={isPrintingSale}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    Imprimir cupom
+                    {isPrintingSale ? "Enviando…" : "Imprimir cupom"}
                   </button>
                   <label className="flex items-center gap-1">
                     Bobina
@@ -1533,7 +1783,7 @@ export function PainelPdv() {
                       onChange={(event) =>
                         setPrintWidth(event.target.value === "58" ? "58" : "80")
                       }
-                      className="rounded border border-emerald-300 bg-white px-1 py-0.5 text-xs"
+                      className="rounded-lg border border-emerald-300 bg-white px-1.5 py-1 text-xs"
                     >
                       <option value="58">58 mm</option>
                       <option value="80">80 mm</option>
@@ -1542,7 +1792,7 @@ export function PainelPdv() {
                   <button
                     type="button"
                     onClick={() => setLastSale(null)}
-                    className="text-emerald-800 hover:underline"
+                    className="rounded-md px-1.5 py-1 text-emerald-800 transition hover:bg-emerald-100 hover:underline"
                   >
                     Ocultar
                   </button>
@@ -1574,11 +1824,16 @@ export function PainelPdv() {
       {isTablesOpen && selectedId && (
         <PdvOpenTablesModal
           establishmentId={selectedId}
-          onClose={() => setIsTablesOpen(false)}
+          establishmentName={establishmentName}
+          onClose={() => {
+            setIsTablesOpen(false);
+            void fetchTables();
+          }}
           onClosed={(message) => {
             setFeedback(message);
             setSubmitError(null);
             void fetchCash();
+            void fetchTables();
           }}
         />
       )}

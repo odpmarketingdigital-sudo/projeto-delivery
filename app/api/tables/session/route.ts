@@ -150,12 +150,39 @@ export async function GET(request: Request) {
   const total = round(
     list.reduce((sum, order) => sum + (Number(order.total) || 0), 0)
   );
+
+  // Pagamentos parciais por item/valor (`table_session_payments`, migração
+  // 20261207000001). Tolerante a bases sem a migração: sem ela a comanda
+  // continua funcionando só com a marcação manual de pedidos pagos.
+  interface PartialRow {
+    order_id: string;
+    item_index: number | null;
+    quantity: number | null;
+    amount: number | string | null;
+  }
+  const orderIds = list.map((order) => order.id);
+  let partialRows: PartialRow[] = [];
+  if (orderIds.length > 0) {
+    const { data: partialData, error: partialError } = await adminClient
+      .from("table_session_payments")
+      .select("order_id, item_index, quantity, amount")
+      .eq("table_id", tableId)
+      .in("order_id", orderIds);
+    if (!partialError) partialRows = (partialData ?? []) as PartialRow[];
+  }
+
+  const isPaidOrder = (order: SessionOrderRow) =>
+    (order.payment_status ?? "").trim().toLowerCase() === "pago";
+
   const paidTotal = round(
-    list.reduce(
-      (sum, order) =>
-        order.payment_status === "pago" ? sum + (Number(order.total) || 0) : sum,
-      0
-    )
+    list.reduce((sum, order) => {
+      const orderTotal = Number(order.total) || 0;
+      if (isPaidOrder(order)) return sum + orderTotal;
+      const partialSum = partialRows
+        .filter((row) => row.order_id === order.id)
+        .reduce((acc, row) => acc + (Number(row.amount) || 0), 0);
+      return sum + Math.min(orderTotal, partialSum);
+    }, 0)
   );
 
   return NextResponse.json(
@@ -165,9 +192,17 @@ export async function GET(request: Request) {
       open_orders: list.length,
       open_total: total,
       // `payment_status` é marcado manualmente na comanda (PATCH
-      // /api/tables/orders): o resumo separa o que já foi recebido do que falta.
+      // /api/tables/orders) e pagamentos parciais ficam em
+      // `table_session_payments`: o resumo separa o que já foi recebido do que
+      // falta.
       paid_total: paidTotal,
-      unpaid_total: round(total - paidTotal),
+      unpaid_total: round(Math.max(0, total - paidTotal)),
+      item_payments: partialRows.map((row) => ({
+        order_id: row.order_id,
+        item_index: row.item_index,
+        quantity: Number(row.quantity) || 0,
+        amount: Number(row.amount) || 0,
+      })),
     },
     { status: 200 }
   );

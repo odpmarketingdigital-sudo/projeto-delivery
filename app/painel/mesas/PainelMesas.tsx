@@ -15,6 +15,7 @@ import {
 } from "@/lib/types";
 import { InStoreOrderModal } from "./InStoreOrderModal";
 import { TableComandaDrawer } from "./TableComandaDrawer";
+import { TablePaymentModal } from "./TablePaymentModal";
 import { TableQrModal } from "./TableQrModal";
 
 /**
@@ -40,6 +41,9 @@ import { TableQrModal } from "./TableQrModal";
  * mesas (criar/gerar/renomear/excluir) — o servidor também recusa essas
  * escritas (`app/api/tables/route.ts`).
  */
+
+/** Filtro rápido do salão (todos ou um status específico). */
+type TableFilter = "all" | RestaurantTableStatus;
 
 /** Rótulos e cores de cada status de mesa. */
 const TABLE_STATUS_META: Record<
@@ -100,6 +104,10 @@ export function PainelMesas({
   const [generateCount, setGenerateCount] = useState("10");
   const [generatePrefix, setGeneratePrefix] = useState("Mesa");
   const [isSaving, setIsSaving] = useState(false);
+  const [isCreateOpen, setIsCreateOpen] = useState(true);
+
+  // Filtro rápido da grade do salão.
+  const [statusFilter, setStatusFilter] = useState<TableFilter>("all");
 
   // Ação em andamento (id da mesa) para desabilitar botões durante a chamada.
   const [busyTableId, setBusyTableId] = useState<string | null>(null);
@@ -126,6 +134,11 @@ export function PainelMesas({
 
   // QR Code / link público da mesa (menu "QR Code" do card).
   const [qrTarget, setQrTarget] = useState<RestaurantTable | null>(null);
+
+  // Modal de recebimento parcial/divisão da conta (mesa em cobrança).
+  const [paymentTarget, setPaymentTarget] = useState<RestaurantTable | null>(
+    null
+  );
 
   // Descarta respostas fora de ordem quando o estabelecimento muda rápido.
   const requestSeq = useRef(0);
@@ -182,6 +195,7 @@ export function PainelMesas({
         open_total?: number;
         paid_total?: number;
         unpaid_total?: number;
+        item_payments?: TableSession["item_payments"];
         error?: string;
       };
       if (!res.ok) throw new Error(data.error ?? "Falha ao carregar a comanda.");
@@ -191,6 +205,7 @@ export function PainelMesas({
         open_total: Number(data.open_total) || 0,
         paid_total: Number(data.paid_total) || 0,
         unpaid_total: Number(data.unpaid_total) || 0,
+        item_payments: data.item_payments ?? [],
       });
     } catch (err) {
       setSession(null);
@@ -260,6 +275,25 @@ export function PainelMesas({
     }
     return { ...counts, openTotal, openOrders, total: tables.length };
   }, [tables]);
+
+  const filteredTables = useMemo(
+    () =>
+      statusFilter === "all"
+        ? tables
+        : tables.filter((table) => table.status === statusFilter),
+    [tables, statusFilter]
+  );
+
+  const filterOptions: Array<{
+    value: TableFilter;
+    label: string;
+    count: number;
+  }> = [
+    { value: "all", label: "Todas", count: summary.total },
+    { value: "livre", label: "Livres", count: summary.livre },
+    { value: "ocupada", label: "Ocupadas", count: summary.ocupada },
+    { value: "fechando", label: "Fechando conta", count: summary.fechando },
+  ];
 
   /** Cria uma mesa individual (POST /api/tables). */
   const handleCreate = useCallback(async () => {
@@ -526,12 +560,12 @@ export function PainelMesas({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-end gap-2">
             {isSuperAdmin && (
               <div>
                 <label
                   htmlFor="mesas-estabelecimento"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+                  className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
                 >
                   Estabelecimento
                 </label>
@@ -540,7 +574,7 @@ export function PainelMesas({
                   value={selectedId ?? ""}
                   onChange={(event) => select(event.target.value)}
                   disabled={isLoadingEst || establishments.length === 0}
-                  className="min-w-56 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-amber-500 disabled:opacity-60"
+                  className="h-11 min-w-56 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
                 >
                   {establishments.map((est) => (
                     <option key={est.id} value={est.id}>
@@ -551,62 +585,112 @@ export function PainelMesas({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => void fetchTables()}
-              disabled={!selectedId || isLoading}
-              className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isLoading ? "Atualizando…" : "Atualizar"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void fetchTables()}
+                disabled={!selectedId || isLoading}
+                className="inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 disabled:cursor-not-allowed disabled:opacity-50 sm:px-4"
+              >
+                <svg
+                  aria-hidden="true"
+                  className={`h-4 w-4 text-slate-500 ${isLoading ? "animate-spin" : ""}`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  viewBox="0 0 24 24"
+                >
+                  <path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7" />
+                </svg>
+                {isLoading ? "Atualizando…" : "Atualizar"}
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                setOrderTarget({ channel: "counter", table: null })
-              }
-              disabled={!selectedId}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <span aria-hidden="true">🧾</span>
-              Pedido no balcão
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setOrderTarget({ channel: "counter", table: null })
+                }
+                disabled={!selectedId}
+                className="inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-yellow-400 px-3 text-sm font-bold text-slate-950 shadow-sm shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500/60 disabled:cursor-not-allowed disabled:opacity-60 sm:px-4"
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  viewBox="0 0 24 24"
+                >
+                  <path d="M8 3h8a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V5a2 2 0 0 1 2-2Z" />
+                  <path d="M9 8h6M9 12h6" />
+                </svg>
+                Pedido no balcão
+              </button>
+            </div>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Mesas livres
-            </p>
-            <p className="mt-1 text-2xl font-bold tabular-nums text-emerald-600">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+              />
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Mesas livres
+              </p>
+            </div>
+            <p className="mt-2 text-xl font-bold leading-none tabular-nums text-emerald-600 sm:text-2xl">
               {summary.livre}
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Ocupadas
-            </p>
-            <p className="mt-1 text-2xl font-bold tabular-nums text-amber-600">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+              />
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Ocupadas
+              </p>
+            </div>
+            <p className="mt-2 text-xl font-bold leading-none tabular-nums text-amber-600 sm:text-2xl">
               {summary.ocupada}
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Fechando conta
-            </p>
-            <p className="mt-1 text-2xl font-bold tabular-nums text-sky-600">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-sky-500"
+              />
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Fechando conta
+              </p>
+            </div>
+            <p className="mt-2 text-xl font-bold leading-none tabular-nums text-sky-600 sm:text-2xl">
               {summary.fechando}
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Consumo aberto
-            </p>
-            <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-slate-900"
+              />
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Consumo aberto
+              </p>
+            </div>
+            <p className="mt-2 text-xl font-bold leading-tight tabular-nums text-slate-900 sm:text-2xl">
               {currency(summary.openTotal)}
             </p>
-            <p className="text-xs text-slate-500">
+            <p className="mt-1 text-[11px] tabular-nums text-slate-500">
               {summary.openOrders} pedido(s) em andamento
             </p>
           </div>
@@ -627,108 +711,192 @@ export function PainelMesas({
         )}
 
         {!isWaiterMode && (
-          <section className="rounded-xl border border-slate-200 bg-white p-4">
-            <h2 className="text-sm font-bold text-slate-900">Cadastro de mesas</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              O salão começa vazio: crie uma mesa por vez ou gere a numeração
-              completa de uma vez (“Mesa 01”, “Mesa 02”…).
-            </p>
-
-            <div className="mt-3 flex flex-col gap-3 lg:flex-row lg:items-end">
-              <div className="flex-1">
-                <label
-                  htmlFor="mesa-label"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
-                >
-                  Nova mesa
-                </label>
-                <input
-                  id="mesa-label"
-                  type="text"
-                  value={newLabel}
-                  onChange={(event) => setNewLabel(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleCreate();
-                  }}
-                  placeholder="Ex.: Mesa 01"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-amber-500"
-                />
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Cadastro de mesas
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Crie uma mesa por vez ou gere a numeração completa (“Mesa
+                  01”, “Mesa 02”…).
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => void handleCreate()}
-                disabled={!selectedId || isSaving}
-                className="rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-yellow-400/30 transition hover:bg-yellow-300 disabled:cursor-not-allowed disabled:opacity-70"
+                onClick={() => setIsCreateOpen((open) => !open)}
+                aria-expanded={isCreateOpen}
+                aria-controls="cadastro-mesas"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
               >
-                Adicionar mesa
+                {isCreateOpen ? "Recolher" : "Expandir"}
+                <svg
+                  aria-hidden="true"
+                  className={`h-3.5 w-3.5 transition-transform ${isCreateOpen ? "rotate-180" : ""}`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  viewBox="0 0 24 24"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
               </button>
             </div>
 
-            <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 lg:flex-row lg:items-end">
-              <div className="w-full lg:w-32">
-                <label
-                  htmlFor="mesa-prefix"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
-                >
-                  Prefixo
-                </label>
-                <input
-                  id="mesa-prefix"
-                  type="text"
-                  value={generatePrefix}
-                  onChange={(event) => setGeneratePrefix(event.target.value)}
-                  placeholder="Mesa"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-amber-500"
-                />
-              </div>
-              <div className="w-full lg:w-28">
-                <label
-                  htmlFor="mesa-count"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
-                >
-                  Quantidade
-                </label>
-                <input
-                  id="mesa-count"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={generateCount}
-                  onChange={(event) => setGenerateCount(event.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-amber-500"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleGenerate()}
-                disabled={!selectedId || isSaving}
-                className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+            {isCreateOpen && (
+              <div
+                id="cadastro-mesas"
+                className="grid gap-3 border-t border-slate-100 p-4 lg:grid-cols-2"
               >
-                Gerar mesas
-              </button>
-            </div>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                  <label
+                    htmlFor="mesa-label"
+                    className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                  >
+                    Nova mesa
+                  </label>
+                  <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id="mesa-label"
+                      type="text"
+                      value={newLabel}
+                      onChange={(event) => setNewLabel(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void handleCreate();
+                      }}
+                      placeholder="Ex.: Mesa 01"
+                      className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCreate()}
+                      disabled={!selectedId || isSaving}
+                      className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-yellow-400 px-4 text-sm font-bold text-slate-950 shadow-sm shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500/60 disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      Adicionar mesa
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Gerar em lote
+                  </p>
+                  <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                    <div className="min-w-0 flex-1">
+                      <label htmlFor="mesa-prefix" className="sr-only">
+                        Prefixo
+                      </label>
+                      <input
+                        id="mesa-prefix"
+                        type="text"
+                        value={generatePrefix}
+                        onChange={(event) => setGeneratePrefix(event.target.value)}
+                        placeholder="Prefixo"
+                        className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+                      />
+                    </div>
+                    <div className="w-full sm:w-24">
+                      <label htmlFor="mesa-count" className="sr-only">
+                        Quantidade
+                      </label>
+                      <input
+                        id="mesa-count"
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={generateCount}
+                        onChange={(event) => setGenerateCount(event.target.value)}
+                        placeholder="Qtd."
+                        className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerate()}
+                      disabled={!selectedId || isSaving}
+                      className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Gerar mesas
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
         )}
 
         <section>
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Salão</h2>
-            <span className="text-xs text-slate-500">
-              {summary.total} mesa(s) cadastrada(s)
-            </span>
+          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900">Salão</h2>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
+                {summary.total} mesa(s)
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Filtrar mesas por status"
+              className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1 shadow-sm"
+            >
+              {filterOptions.map((option) => {
+                const isActive = statusFilter === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => setStatusFilter(option.value)}
+                    aria-pressed={isActive}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                      isActive
+                        ? "bg-slate-900 text-white shadow-sm"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {option.label}
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                        isActive
+                          ? "bg-white/15 text-white"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {option.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {isLoadingEst || (isLoading && tables.length === 0) ? (
-            <p className="text-sm text-slate-600">Carregando mesas…</p>
+            <p className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">
+              Carregando mesas…
+            </p>
           ) : tables.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center text-sm text-slate-500">
+            <p className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">
               {isWaiterMode
                 ? "Nenhuma mesa cadastrada. Peça ao responsável pela loja para criar o salão."
                 : "Nenhuma mesa cadastrada. Crie a primeira acima ou use “Gerar mesas” para montar o salão inteiro."}
             </p>
+          ) : filteredTables.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
+              <p className="text-sm text-slate-500">
+                Nenhuma mesa com este status no momento.
+              </p>
+              <button
+                type="button"
+                onClick={() => setStatusFilter("all")}
+                className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+              >
+                Mostrar todas
+              </button>
+            </div>
           ) : (
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {tables.map((table) => {
+              {filteredTables.map((table) => {
                 const meta = TABLE_STATUS_META[table.status];
                 const isBusy = busyTableId === table.id;
                 const openOrders = Number(table.open_orders) || 0;
@@ -739,29 +907,18 @@ export function PainelMesas({
                 return (
                   <li
                     key={table.id}
-                    className={`rounded-xl border bg-white p-4 transition ${
+                    className={`flex h-full flex-col rounded-2xl border bg-white p-4 shadow-sm transition ${
                       isSelected
                         ? "border-amber-400 ring-2 ring-amber-200"
-                        : "border-slate-200"
+                        : "border-slate-200/80 hover:border-slate-300 hover:shadow-md"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {table.label}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {openOrders} pedido(s) · {currency(openTotal)}
-                        </p>
-                        {paidTotal > 0 && (
-                          <p className="text-[11px] font-semibold text-emerald-600">
-                            Recebido {currency(paidTotal)} · a receber{" "}
-                            {currency(Math.max(0, openTotal - paidTotal))}
-                          </p>
-                        )}
-                      </div>
+                      <p className="min-w-0 truncate pt-0.5 text-sm font-bold text-slate-900">
+                        {table.label}
+                      </p>
                       <span
-                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.className}`}
+                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold ${meta.className}`}
                       >
                         <span
                           aria-hidden="true"
@@ -771,14 +928,45 @@ export function PainelMesas({
                       </span>
                     </div>
 
-                    <div className="mt-3 flex flex-wrap gap-1.5">
+                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          Consumo
+                        </p>
+                        <p className="mt-0.5 truncate text-sm font-bold tabular-nums text-slate-900">
+                          {currency(openTotal)}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] tabular-nums text-slate-500">
+                          {openOrders} pedido(s)
+                        </p>
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          Recebido
+                        </p>
+                        <p
+                          className={`mt-0.5 truncate text-sm font-bold tabular-nums ${
+                            paidTotal > 0 ? "text-emerald-600" : "text-slate-400"
+                          }`}
+                        >
+                          {currency(paidTotal)}
+                        </p>
+                        {paidTotal > 0 && (
+                          <p className="mt-0.5 truncate text-[11px] font-semibold tabular-nums text-amber-600">
+                            falta {currency(Math.max(0, openTotal - paidTotal))}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-4">
                       <button
                         type="button"
                         onClick={() =>
                           setOrderTarget({ channel: "table", table })
                         }
                         disabled={isBusy}
-                        className="rounded-lg bg-amber-400 px-2.5 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex items-center justify-center rounded-lg bg-yellow-400 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm shadow-yellow-400/30 transition hover:bg-yellow-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500/60 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Lançar pedido
                       </button>
@@ -786,7 +974,7 @@ export function PainelMesas({
                       <button
                         type="button"
                         onClick={() => selectTable(table)}
-                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                        className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
                       >
                         Comanda
                       </button>
@@ -794,7 +982,7 @@ export function PainelMesas({
                       <button
                         type="button"
                         onClick={() => setQrTarget(table)}
-                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                        className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
                       >
                         QR Code
                       </button>
@@ -804,7 +992,7 @@ export function PainelMesas({
                           type="button"
                           onClick={() => void runAction(table, "request_bill")}
                           disabled={isBusy}
-                          className="rounded-lg border border-sky-300 px-2.5 py-1.5 text-xs font-semibold text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex items-center justify-center rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-sky-700 transition hover:bg-sky-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Pedir conta
                         </button>
@@ -815,7 +1003,7 @@ export function PainelMesas({
                           type="button"
                           onClick={() => void runAction(table, "reopen")}
                           disabled={isBusy}
-                          className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Reabrir
                         </button>
@@ -824,9 +1012,23 @@ export function PainelMesas({
                       {table.status !== "livre" && (
                         <button
                           type="button"
+                          onClick={() => {
+                            selectTable(table);
+                            setPaymentTarget(table);
+                          }}
+                          disabled={isBusy}
+                          className="inline-flex items-center justify-center rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Receber / dividir
+                        </button>
+                      )}
+
+                      {table.status !== "livre" && (
+                        <button
+                          type="button"
                           onClick={() => void runAction(table, "close")}
                           disabled={isBusy}
-                          className="rounded-lg border border-emerald-300 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex items-center justify-center rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {isBusy ? "Fechando…" : "Fechar conta"}
                         </button>
@@ -837,8 +1039,20 @@ export function PainelMesas({
                           type="button"
                           onClick={() => setDeleteTarget(table)}
                           disabled={isBusy}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-400 transition hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 disabled:cursor-not-allowed disabled:opacity-40"
                         >
+                          <svg
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            viewBox="0 0 24 24"
+                          >
+                            <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3" />
+                          </svg>
                           Excluir
                         </button>
                       )}
@@ -869,11 +1083,36 @@ export function PainelMesas({
             onCloseBill={(paymentMethod) =>
               void handleCloseBill(selectedTable, paymentMethod)
             }
+            onOpenPayment={() => setPaymentTarget(selectedTable)}
             onAddOrder={() =>
               setOrderTarget({ channel: "table", table: selectedTable })
             }
             onRefresh={() => void fetchSession(selectedTable.id)}
             onClose={() => selectTable(null)}
+          />
+        )}
+
+        {paymentTarget && selectedTable?.id === paymentTarget.id && session && (
+          <TablePaymentModal
+            table={paymentTarget}
+            orders={session.orders}
+            openTotal={session.open_total}
+            paidTotal={session.paid_total}
+            itemPayments={session.item_payments ?? []}
+            establishmentName={establishmentName}
+            busy={busyTableId === paymentTarget.id || isLoadingSession}
+            onClose={() => setPaymentTarget(null)}
+            onPaid={async (message, settled) => {
+              setFeedback(message);
+              setError(null);
+              await fetchTables();
+              if (settled) {
+                setPaymentTarget(null);
+                selectTable(null);
+              } else if (selectedTableId) {
+                await fetchSession(selectedTableId);
+              }
+            }}
           />
         )}
       </main>

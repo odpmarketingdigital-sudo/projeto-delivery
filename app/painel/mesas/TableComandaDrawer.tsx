@@ -82,6 +82,8 @@ export interface TableComandaDrawerProps {
    * forma de pagamento recebida nos pedidos que ainda estavam pendentes.
    */
   onCloseBill: (paymentMethod: InStorePaymentMethod) => void;
+  /** Abre o recebimento parcial / divisão da comanda (por item, valor ou pessoa). */
+  onOpenPayment: () => void;
   /** Abre o lançamento de pedido para esta mesa (adicionar itens à comanda). */
   onAddOrder: () => void;
   /** Recarrega a comanda. */
@@ -270,6 +272,7 @@ export function TableComandaDrawer({
   onRename,
   onTogglePayment,
   onCloseBill,
+  onOpenPayment,
   onAddOrder,
   onRefresh,
   onClose,
@@ -647,10 +650,19 @@ export function TableComandaDrawer({
             </button>
             <button
               type="button"
+              onClick={onOpenPayment}
+              disabled={orders.length === 0}
+              title="Receber parte da conta, por item, valor livre ou dividir por pessoa."
+              className="ml-auto rounded-lg border border-violet-300 px-3 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Receber / dividir
+            </button>
+            <button
+              type="button"
               onClick={() => onCloseBill(paymentMethod)}
               disabled={orders.length === 0 || isClosingBill}
               title={`Recebe o que falta em ${paymentMethodLabel(paymentMethod)} e libera a mesa.`}
-              className="ml-auto rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isClosingBill ? "Fechando…" : "Fechar conta"}
             </button>

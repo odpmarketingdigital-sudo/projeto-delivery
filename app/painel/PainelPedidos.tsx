@@ -849,6 +849,8 @@ export function PainelPedidos() {
                 busyIds={busyIds}
                 onAcceptOrder={handleAcceptOrder}
                 onOpenOrder={(order) => setSelectedOrderId(order.id)}
+                onUpdateOrderStatus={moveOrderToStatus}
+                establishmentName={establishmentName}
               />
             </div>
           )}

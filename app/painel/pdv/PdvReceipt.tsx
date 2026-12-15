@@ -34,6 +34,8 @@ export interface PdvReceiptLine {
 
 /** Tudo o que o cupom precisa para ser (re)impresso. */
 export interface PdvReceiptData {
+  /** Id do pedido no banco (usado para enfileirar reimpressão ESC/POS). */
+  orderId?: string | null;
   /** Número curto do pedido ("#a1b2c3d4"). */
   orderNumber: string;
   /** Senha do balcão ("007"), quando o servidor conseguiu numerar. */
