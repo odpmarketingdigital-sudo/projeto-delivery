@@ -45,3 +45,8 @@ next-env.d.ts
 # pdf.js (gerado por scripts/sync-pdfjs-worker.mjs no postinstall/prebuild)
 /public/pdf.worker.min.mjs
 /public/pdfjs/
+
+# agente de impressão Windows (build do .exe/instalador)
+/agent-windows/dist/
+/agent-windows/out/
+/agent-windows/build/

@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "print-agent:build": "node agent-windows/build.cjs",
     "postinstall": "node scripts/sync-pdfjs-worker.mjs",
     "prebuild": "node scripts/sync-pdfjs-worker.mjs"
   },

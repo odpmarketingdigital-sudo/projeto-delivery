@@ -190,3 +190,42 @@ create policy "establishments_select_super_admin"
   on public.establishments
   for select
   using (public.is_super_admin());
+
+-- ---------------------------------------------------------------------------
+-- 7) Token do agente de impressão local (Windows/.exe)
+--    Um token por estabelecimento, usado pelo agente para chamar
+--    /api/print/agent/poll e /api/print/agent/ack com Authorization: Bearer.
+--    RLS ligada e SEM policies: apenas as rotas de API no servidor (service
+--    role) leem/escrevem; anon/authenticated nunca acessam o token.
+--    Também disponível na migração 20261214000002_create_print_agent_tokens.sql.
+-- ---------------------------------------------------------------------------
+create table if not exists public.print_agent_tokens (
+  establishment_id uuid primary key
+                     references public.establishments (id) on delete cascade,
+  token            text not null,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  constraint print_agent_tokens_token_check
+    check (char_length(token) between 16 and 512)
+);
+
+comment on table public.print_agent_tokens is
+  'Token Bearer do agente de impressão local (Windows/.exe) por estabelecimento. Acesso apenas via rotas de API com service role.';
+comment on column public.print_agent_tokens.token is
+  'Token secreto do agente (prefixo ipra_). Não expor em colunas públicas/RLS; substituído ao gerar um novo token no painel.';
+
+create unique index if not exists print_agent_tokens_token_idx
+  on public.print_agent_tokens (token);
+
+drop trigger if exists print_agent_tokens_set_updated_at
+  on public.print_agent_tokens;
+create trigger print_agent_tokens_set_updated_at
+  before update on public.print_agent_tokens
+  for each row execute function public.set_updated_at();
+
+alter table public.print_agent_tokens enable row level security;
+
+drop policy if exists "print_agent_tokens_select_owner"
+  on public.print_agent_tokens;
+drop policy if exists "print_agent_tokens_write_owner"
+  on public.print_agent_tokens;

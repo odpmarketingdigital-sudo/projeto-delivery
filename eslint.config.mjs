@@ -16,6 +16,13 @@ const eslintConfig = defineConfig([
     "public/pdf.worker.min.mjs",
     "public/pdfjs/**",
   ]),
+  {
+    // Agente/instalador Windows: CJS puro com builtins do Node (pkg/SEA).
+    files: ["agent-windows/**/*.cjs"],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
+    },
+  },
 ]);
 
 export default eslintConfig;
