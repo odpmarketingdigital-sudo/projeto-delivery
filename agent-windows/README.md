@@ -3,13 +3,21 @@
 Agente local que roda no PC da loja, consulta a fila `print_jobs` pelo servidor
 e envia os bytes ESC/POS diretamente às impressoras (rede ou USB/local).
 
+- **Zero-config:** na primeira execução sem `config.json` o agente abre uma
+  janela pedindo **só o token** (a URL do sistema já vem preenchida com
+  `https://ipepper.com.br`).
 - **Sem terminal, sem `.env.local`, sem chave do Supabase no PC da loja.**
+- Roda em segundo plano com **ícone na bandeja do sistema** (status, testar
+  impressão, trocar token, abrir logs, sair).
+- Resiliência: backoff exponencial em falhas de rede, log rotativo
+  (`logs\agent.log` → `.1` → `.2` → `.3`) e troca de token pelo próprio ícone
+  quando o servidor responde 401.
 - Autentica com o **token do agente** (`ipra_...`) gerado no painel em
   **Painel → Configurações → Impressão & Agente Local**.
-- Conversa apenas com `POST /api/print/agent/poll` e
-  `POST /api/print/agent/ack` usando `Authorization: Bearer <token>`.
+- Conversa apenas com `POST /api/print/agent/poll`, `POST /api/print/agent/ack`
+  e `POST /api/print/agent/test` usando `Authorization: Bearer <token>`.
 - Um token por estabelecimento; gerar um novo token no painel invalida o
-  anterior (é preciso reconfigurar o agente no PC da loja).
+  anterior (o agente avisa na bandeja e abre a janela de troca de token).
 
 ## Arquivos
 
@@ -17,15 +25,18 @@ e envia os bytes ESC/POS diretamente às impressoras (rede ou USB/local).
 | --- | --- |
 | `ipepper-print-agent.cjs` | Código do agente (Node.js sem dependências externas; apenas builtins). |
 | `build.cjs` | Build do `.exe` Windows com `@yao-pkg/pkg` e, opcionalmente, do instalador Inno Setup. |
-| `installer/ipepper-print-agent.iss` | Script do instalador Inno Setup 6 (coleta só o token, grava `config.json`, atalhos, autostart). |
-| `start-hidden.vbs` | Inicia o agente em segundo plano (sem janela de console). |
-| `reconfigure-token.vbs` | Janela simples para trocar o Token do Agente sem terminal (grava `config.json` e reinicia o agente). |
+| `installer/ipepper-print-agent.iss` | Script do instalador Inno Setup 6 (token opcional, atalhos, autostart, inicia o agente oculto). |
+| `start-hidden.vbs` | Inicia o agente em segundo plano (sem janela de console), repassando os argumentos (ex.: `--gui`). |
 
 > Os arquivos `.vbs` devem ficar em **ASCII puro**: o Windows Script Host lê
-> `.vbs` com a página de código ANSI do Windows (não UTF-8), então acentos em
-> textos de `MsgBox`/`InputBox` ficariam corrompidos. Por isso
-> `reconfigure-token.vbs` usa a função `T("...")`, que converte escapes
-> `\uXXXX` em caracteres Unicode via `ChrW`.
+> `.vbs` com a página de código ANSI do Windows (não UTF-8), então nada de
+> acentos nesses arquivos.
+
+> As janelas (configuração e bandeja) são WinForms executados por
+> `powershell.exe`; os scripts `ui-setup.ps1` e `ui-tray.ps1` são gerados em
+> runtime em `%APPDATA%\iPepperPrintAgent` **com BOM UTF-8** (o PowerShell 5.1
+> lê `.ps1` sem BOM como ANSI). Assim o `.exe` continua standalone: só usa
+> builtins do Node e o PowerShell já presente no Windows 10/11.
 
 `dist/`, `out/` e `build/` são gerados pelo build e ignorados pelo Git.
 
@@ -83,7 +94,7 @@ Comando exato para compilar só o instalador no Windows (com o `.exe` já gerado
 em `agent-windows/dist/iPepperPrintAgent.exe`):
 
 ```bat
-ISCC.exe /DMyAppVersion=1.0.0 agent-windows\installer\ipepper-print-agent.iss
+ISCC.exe /DMyAppVersion=1.1.0 agent-windows\installer\ipepper-print-agent.iss
 ```
 
 Ou, usando o build (detecta o ISCC.exe do Inno Setup 6 automaticamente):
@@ -102,28 +113,37 @@ node agent-windows\build.cjs --skip-exe --installer
 3. Na página **Token do Agente** do instalador, cole o token copiado do painel
    e clique em **Avançar**. A URL do sistema já vem preenchida com
    `https://ipepper.com.br` — só aparece uma página para trocá-la se a opção
-   **Usar outro endereço do sistema (testes locais)** for marcada.
-4. O instalador grava `%APPDATA%\iPepperPrintAgent\config.json` automaticamente
-   (sem terminal) e, ao clicar em **Concluir**, inicia o agente em segundo plano
-   via `start-hidden.vbs` (sem janela preta de CMD). O autostart é criado em
-   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, também oculto.
+   **Usar outro endereço do sistema (testes locais)** for marcada. Se ainda não
+   tiver o token, **deixe em branco**: o próprio agente abre a janela pedindo só
+   o token na primeira execução.
+4. O instalador grava `%APPDATA%\iPepperPrintAgent\config.json` (quando o token
+   foi informado) e, ao clicar em **Concluir**, inicia o agente em segundo plano
+   via `start-hidden.vbs` (sem janela preta de CMD), com o ícone na bandeja. O
+   autostart é criado em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+   também oculto.
 
 Atalhos criados no Menu Iniciar:
 
-- **Reconfigurar Token - iPepper Impressão** — abre uma janela simples para
-  colar o novo Token do Agente (grava `config.json` e reinicia o agente, sem
-  terminal);
+- **Configurar Token - iPepper Impressão** — abre a mesma janela de
+  configuração do agente (`start-hidden.vbs --gui`) para colar um novo token,
+  sem terminal;
 - **Iniciar iPepper Impressão agora** — inicia o agente sem janela;
 - **Abrir pasta de configuração e logs** — abre `%APPDATA%\iPepperPrintAgent`.
+
+Bandeja do sistema (ícone perto do relógio): **Status**, **Testar impressão**,
+**Trocar token**, **Abrir logs** e **Sair**. O ícone fica verde quando conectado,
+vermelho quando o token foi recusado, cinza enquanto conecta ou sem conexão
+com o sistema e âmbar quando o servidor responde com erro.
 
 Para desinstalar: Configurações do Windows → Aplicativos → **iPepper Print
 Agent** (remove atalhos, autostart e a pasta de configuração/logs).
 
 Instalação silenciosa/desatendida (parâmetros `APIURL` e `TOKEN`; a URL padrão é
-`https://ipepper.com.br`):
+`https://ipepper.com.br`; sem `TOKEN` o agente pede o token na primeira vez):
 
 ```powershell
 iPepperPrintAgentSetup.exe /VERYSILENT /TOKEN="ipra_..."
+iPepperPrintAgentSetup.exe /VERYSILENT
 # ou, para testes locais:
 iPepperPrintAgentSetup.exe /VERYSILENT /APIURL="http://localhost:3000" /TOKEN="ipra_..."
 ```
@@ -138,16 +158,24 @@ testes/desenvolvimento com `IPEPPER_AGENT_DATA_DIR`).
 - `agent-state.json` — confirmações pendentes (`pending_acks`) e histórico de
   jobs já impressos (`printed_ids`, até 200) para evitar reimpressão quando o
   ack falha por rede.
-- `agent.log` — log rotativo de ciclos, impressões e erros.
+- `logs\agent.log` — log de ciclos, impressões e erros, com rotação automática
+  (`logs\agent.log` → `logs\agent.log.1` → `.2` → `.3`, mantendo 4 arquivos de
+  até 2 MB cada).
 - `print-raw.ps1` — script PowerShell/C# gerado para envio RAW ao spooler do
   Windows (modo `escpos_usb`).
+- `ui-setup.ps1` / `ui-tray.ps1` — janelas WinForms geradas em runtime
+  (configuração do token e ícone da bandeja).
 
 O `config.json` pode ser criado/alterado também por:
 
 ```bash
 iPepperPrintAgent.exe --setup --api-url=https://seu-dominio.com.br --token=ipra_...
 iPepperPrintAgent.exe --setup
+iPepperPrintAgent.exe --gui
 ```
+
+O agente em execução detecta a alteração do `config.json` (inclusive a gravada
+pela janela do token) e recarrega a configuração sem precisar reiniciar.
 
 Variáveis de ambiente que sobrescrevem o arquivo (úteis em testes):
 
@@ -172,37 +200,50 @@ A configuração vem do servidor (cada job traz `mode`, `printer_host`,
 ## Linha de comando
 
 ```text
-iPepperPrintAgent.exe [--once] [--check-config] [--version] [--help]
-iPepperPrintAgent.exe --setup [--api-url=URL] [--token=TOKEN]
+iPepperPrintAgent.exe [--once] [--check-config] [--no-tray] [--version] [--help]
+iPepperPrintAgent.exe --setup [--api-url=URL] [--token=TOKEN] [--timeout-ms=8000]
+iPepperPrintAgent.exe --gui
 ```
 
 - `--once`: executa um único ciclo (reenvia acks pendentes, busca e processa
-  jobs) e encerra.
+  jobs) e encerra. Roda mesmo com o agente em execução (ignora o lock) e usa o
+  código de saída para diagnóstico: `0` ok, `2` token recusado (401), `3` sem
+  conexão/erro.
 - `--check-config`: valida se `config.json`/ambiente está preenchido.
-- `--setup`: salva URL/token e testa `POST /api/print/agent/poll`.
+- `--setup`: salva URL/token e testa `POST /api/print/agent/poll`
+  (`0` ok, `2` token recusado, `3` sem conexão).
+- `--gui`: abre a janela de configuração do token (mesma da primeira execução).
+- `--no-tray`: roda em primeiro plano sem o ícone da bandeja (útil em suporte).
 - `--version` / `--help`: versão e ajuda.
 
-Sem argumentos, roda em loop contínuo (intervalo padrão de 3 s), com lock de
-instância única no Windows (um agente por máquina).
+Sem argumentos, no Windows, roda em loop contínuo (intervalo padrão de 3 s) com
+o ícone na bandeja do sistema e lock de instância única (um agente por máquina).
 
 Comportamento relevante:
 
-- HTTP 401 (token inválido/revogado): o agente registra aviso e aguarda ~30 s
-  antes de tentar novamente, sem imprimir;
+- primeira execução sem `config.json`: abre a janela pedindo só o token; se o
+  usuário cancelar, encerra sem erro e tenta de novo no próximo início;
+- HTTP 401 (token inválido/revogado): o agente avisa na bandeja, abre uma única
+  vez a janela **Trocar token** e aguarda ~30 s entre tentativas, sem imprimir;
+- falha de rede/erro HTTP: backoff exponencial (dobra o intervalo até 30 s) e
+  volta ao intervalo normal assim que um ciclo der certo;
 - falha de rede no ack: o ack fica em `agent-state.json` e é reenviado antes
   de buscar novos jobs (não reimprime);
 - job já presente em `printed_ids`: apenas reenvia a confirmação `printed`.
 
 ## Diagnóstico
 
-1. Confira `%APPDATA%\iPepperPrintAgent\agent.log`.
+1. Confira `%APPDATA%\iPepperPrintAgent\logs\agent.log` (ou clique em
+   **Abrir logs** no ícone da bandeja).
 2. Rode `iPepperPrintAgent.exe --check-config` e depois
-   `iPepperPrintAgent.exe --once` em um terminal para ver o ciclo completo.
-3. Gere um cupom de teste no painel (**Impressão & Agente Local**) e confira o
-   status na fila.
-4. Se o token foi regenerado no painel: copie o novo token e abra o atalho
-   **Reconfigurar Token - iPepper Impressão** no PC da loja (ele grava
-   `config.json` e reinicia o agente; para linha de comando use `--setup`).
+   `iPepperPrintAgent.exe --once` em um terminal para ver o ciclo completo
+   (códigos de saída: `0` ok, `2` token recusado, `3` sem conexão).
+3. Gere um cupom de teste no painel (**Impressão & Agente Local**) ou pelo
+   ícone da bandeja (**Testar impressão**, que chama
+   `POST /api/print/agent/test`) e confira o status na fila.
+4. Se o token foi regenerado no painel: o agente avisa na bandeja e abre a
+   janela **Trocar token**; também é possível abrir pelo Menu Iniciar
+   (**Configurar Token - iPepper Impressão**) ou rodar `--gui`/`--setup`.
 5. Verifique se o PC da loja consegue acessar a URL do sistema e, no modo rede,
    a impressora na porta 9100 (firewall/rede local).
 

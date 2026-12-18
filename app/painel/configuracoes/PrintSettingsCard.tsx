@@ -347,7 +347,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     if (
       agentToken.token &&
       !window.confirm(
-        "Gerar um novo token desativa o token atual, então o agente da loja para de imprimir até receber o novo token. Depois de copiar o novo token, abra o atalho Reconfigurar Token - iPepper Impressão no PC da loja e cole-o. Deseja continuar?"
+        "Gerar um novo token desativa o token atual, então o agente da loja para de imprimir até receber o novo token. Depois de copiar o novo token, abra o ícone do iPepper Impressão na bandeja do PC da loja (ou o atalho Configurar Token - iPepper Impressão no Menu Iniciar) e cole-o. Deseja continuar?"
       )
     ) {
       return;
@@ -369,7 +369,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
       }
       setAgentToken(normalizeAgentTokenResponse(data));
       setFeedback(
-        "Novo token gerado. Clique em Copiar token e cole no campo Token do Agente (no instalador ou no atalho Reconfigurar Token - iPepper Impressão)."
+        "Novo token gerado. Clique em Copiar token e cole no campo Token do Agente (no instalador, ou depois no ícone da bandeja do PC da loja em Trocar token)."
       );
     } catch (err) {
       setError(
@@ -386,7 +386,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     if (!establishmentId || !agentToken.token) return;
     if (
       !window.confirm(
-        "Revogar o token? O agente da loja deixa de imprimir até você gerar um novo token e colá-lo no atalho Reconfigurar Token - iPepper Impressão."
+        "Revogar o token? O agente da loja deixa de imprimir até você gerar um novo token e colá-lo no ícone da bandeja do PC da loja (Trocar token)."
       )
     ) {
       return;
@@ -729,21 +729,26 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               <li>
                 <strong>Cole o token</strong> acima no campo “Token do Agente”
                 do instalador (use o botão <strong>Copiar token</strong> aqui do
-                painel).
+                painel). Se deixar em branco, o próprio agente abre uma janela
+                pedindo só o token na primeira execução — o endereço do sistema
+                já vem preenchido.
               </li>
               <li>
                 <strong>Pronto!</strong> O agente já inicia sozinho junto com o
-                Windows, fica invisível em segundo plano e começa a imprimir os
-                pedidos.
+                Windows, fica na bandeja do sistema (ícone perto do relógio) e
+                começa a imprimir os pedidos.
               </li>
             </ol>
             <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
               O endereço do sistema já vem preenchido no instalador e o token
               fica salvo localmente em{" "}
               <code>%APPDATA%\iPepperPrintAgent\config.json</code>. Para trocar
-              o token depois, use o atalho{" "}
-              <strong>Reconfigurar Token - iPepper Impressão</strong> no Menu
-              Iniciar (não precisa de terminal).
+              o token depois, clique no ícone{" "}
+              <strong>iPepper Impressão</strong> da bandeja e escolha{" "}
+              <strong>Trocar token</strong> (ou use o atalho{" "}
+              <strong>Configurar Token - iPepper Impressão</strong> no Menu
+              Iniciar) — não precisa de terminal. O mesmo ícone mostra o status
+              e tem a opção <strong>Testar impressão</strong>.
               {agentTokenUpdatedLabel
                 ? ` Token atualizado em ${agentTokenUpdatedLabel}.`
                 : ""}

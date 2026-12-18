@@ -329,10 +329,14 @@ function buildOrderReceiptData(
 
   const channelRaw =
     context.service_channel || order.service_channel || channel;
-  const subtitle = context.service_channel
-    ? `PDV ${pdvServiceChannelLabel(channelRaw).toUpperCase()} · CUPOM NÃO FISCAL`
-    : kitchen
-      ? "PRODUÇÃO"
+  // A ficha de produção nunca leva rótulo de cupom: no PDV o contexto traz o
+  // canal (`service_channel`) e o cupom do CLIENTE usa "PDV <CANAL> · CUPOM NÃO
+  // FISCAL"; na COZINHA o subtítulo é sempre "PRODUÇÃO" (o canal aparece em
+  // `Tipo:` nas linhas de meta).
+  const subtitle = kitchen
+    ? "PRODUÇÃO"
+    : context.service_channel
+      ? `PDV ${pdvServiceChannelLabel(channelRaw).toUpperCase()} · CUPOM NÃO FISCAL`
       : "CUPOM NÃO FISCAL";
 
   const metaLines = kitchen
@@ -758,6 +762,9 @@ export async function enqueueOrderPrintJobs(options: {
           };
         }
       } else if (Array.isArray(existing) && existing.length > 0) {
+        console.info(
+          `[print] Pedido ${options.orderId}: job ${station.key}/${jobType} já existe na fila; duplicidade ignorada.`
+        );
         continue;
       }
     }
@@ -857,11 +864,32 @@ export async function enqueueAutoOrderPrintJobs(options: {
     if (result.warning) warnings.push(result.warning);
   }
 
+  const warning = warnings.length > 0 ? warnings.join(" ") : null;
+
+  // Diagnóstico no log do servidor: toda criação/aceite de pedido passa por
+  // aqui, então sem esta linha é impossível saber se a ficha não foi gerada
+  // por configuração (setor desligado/`browser`/flag automática) ou por falha.
+  if (jobs.length > 0) {
+    console.info(
+      `[print] Pedido ${options.orderId}: ${jobs.length} job(s) automático(s) enfileirado(s) (${jobs
+        .map((job) => `${job.station_key}/${job.job_type}`)
+        .join(", ")}).`
+    );
+  } else if (warning) {
+    console.warn(
+      `[print] Pedido ${options.orderId}: nenhum job automático enfileirado — ${warning}`
+    );
+  } else {
+    console.info(
+      `[print] Pedido ${options.orderId}: nenhum job automático novo (impressão automática desligada, setor desativado/no modo navegador ou job já enfileirado).`
+    );
+  }
+
   return {
     queued: jobs.length,
     jobs,
     fallback: jobs.length === 0,
-    warning: warnings.length > 0 ? warnings.join(" ") : null,
+    warning,
   };
 }
 

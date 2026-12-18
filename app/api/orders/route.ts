@@ -1937,6 +1937,37 @@ export async function POST(request: Request) {
     });
   });
 
+  // Ficha de produção (Cozinha) automática ao CRIAR o pedido.
+  //
+  // Este é o checkout público do cardápio: Delivery, Retirada e Mesa do QR
+  // Code. O PDV (`/api/pdv/checkout`) e o salão (`/api/tables/orders`) já
+  // enfileiravam na criação; aqui não havia enfileiramento nenhum, então a
+  // ficha da cozinha só saía no aceite (`PUT /api/orders`, `pendente →
+  // preparando`): o pedido ficava sem ficha enquanto aguardava aceite e nunca
+  // imprimia se o status mudasse por outro caminho.
+  //
+  // `includeCounter: false`: o cupom do cliente é do Balcão/Caixa (PDV), não do
+  // cardápio público. O `dedupe` interno de `enqueueAutoOrderPrintJobs` evita
+  // ficha duplicada se o pedido também passar pelo aceite depois. Best-effort:
+  // falha/migração pendente nunca desfaz o pedido.
+  const printOrderId = created.id;
+  const printEstablishmentId = establishmentId;
+  after(async () => {
+    try {
+      await enqueueAutoOrderPrintJobs({
+        establishmentId: printEstablishmentId,
+        orderId: printOrderId,
+        includeCounter: false,
+        includeKitchen: true,
+      });
+    } catch (printError) {
+      console.warn(
+        `[orders] Falha ao enfileirar a ficha da cozinha do pedido ${printOrderId}:`,
+        printError
+      );
+    }
+  });
+
   // Notificação automática de NOVO PEDIDO para a loja (Evolution API).
   //
   // Roda depois de o pedido estar gravado — o banco é a fonte da verdade e um

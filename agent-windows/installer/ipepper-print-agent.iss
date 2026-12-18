@@ -1,7 +1,10 @@
 ﻿; Instalador Inno Setup 6 do iPepper Print Agent (Windows x64).
-; Experiência "sem terminal": o usuário informa apenas o Token do Agente,
-; a URL do sistema já vem preenchida (https://ipepper.com.br), o instalador
-; grava %APPDATA%\iPepperPrintAgent\config.json e inicia o agente oculto.
+; Experiência "sem terminal": o usuário informa apenas o Token do Agente
+; (opcional — se deixar em branco, o próprio agente abre a janela de
+; configuração na primeira execução), a URL do sistema já vem preenchida
+; (https://ipepper.com.br), o instalador grava
+; %APPDATA%\iPepperPrintAgent\config.json e inicia o agente oculto, com o
+; ícone na bandeja do sistema.
 ;
 ; Gere o .exe antes com: node agent-windows/build.cjs
 ; Compile com: node agent-windows/build.cjs --installer (ou ISCC.exe este arquivo).
@@ -48,21 +51,20 @@ Name: "customurl"; Description: "Usar outro endereço do sistema (somente para t
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\start-hidden.vbs"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\reconfigure-token.vbs"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
 Name: "{userappdata}\{#MyAppDataDirName}"
 
 [Icons]
-Name: "{userprograms}\{#MyAppName}\Reconfigurar Token - {#MyAppShortName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\reconfigure-token.vbs"""; Comment: "Troca o Token do Agente sem terminal"
+Name: "{userprograms}\{#MyAppName}\Configurar Token - {#MyAppShortName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--setup"; Comment: "Abre a janela para colar o Token do Agente"
 Name: "{userprograms}\{#MyAppName}\Iniciar {#MyAppShortName} agora"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-hidden.vbs"""; Comment: "Inicia o agente em segundo plano (sem janela)"
-Name: "{userprograms}\{#MyAppName}\Abrir pasta de configuração e logs"; Filename: "{userappdata}\{#MyAppDataDirName}"; Comment: "config.json, agent-state.json e agent.log"
+Name: "{userprograms}\{#MyAppName}\Abrir pasta de configuração e logs"; Filename: "{win}\explorer.exe"; Parameters: """{userappdata}\{#MyAppDataDirName}"""; Comment: "config.json, agent-state.json e logs\agent.log"
 
 [Registry]
 Root: HKCU; Subkey: "{#MyRunKey}"; ValueType: string; ValueName: "iPepperPrintAgent"; ValueData: """{sys}\wscript.exe"" ""{app}\start-hidden.vbs"""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-hidden.vbs"""; Description: "Iniciar o {#MyAppShortName} agora (fica rodando em segundo plano, sem janela)"; Flags: nowait runhidden postinstall; Check: AgentIsConfigured
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-hidden.vbs"""; Description: "Iniciar o {#MyAppShortName} agora (fica rodando em segundo plano, com ícone na bandeja do sistema)"; Flags: nowait runhidden postinstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\{#MyAppDataDirName}"
@@ -81,17 +83,21 @@ begin
   for I := 1 to Length(Value) do
   begin
     Ch := Value[I];
-    case Ch of
-      '\': Result := Result + '\\';
-      '"': Result := Result + '\"';
-      #9: Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #13: Result := Result + '\r';
+    if Ch = '\' then
+      Result := Result + '\\'
+    else if Ch = '"' then
+      Result := Result + '\"'
+    else if Ch = Chr(9) then
+      Result := Result + '\t'
+    else if Ch = Chr(10) then
+      Result := Result + '\n'
+    else if Ch = Chr(13) then
+      Result := Result + '\r'
     else
       Result := Result + Ch;
-    end;
   end;
 end;
+
 
 function AgentConfigDir(): string;
 begin
@@ -156,7 +162,9 @@ begin
     'No painel do iPepper, abra Configurações > Impressão & Agente Local, ' +
     'clique em "Gerar token" e depois em "Copiar token". Cole o código no campo ' +
     'abaixo (Ctrl+V) e clique em Avançar. O endereço do sistema (' + DefaultUrl + ') ' +
-    'já vai configurado — não precisa preencher nada além do token.'
+    'já vai configurado — não precisa preencher nada além do token.' + #13#10#13#10 +
+    'Se ainda não tiver o token em mãos, deixe o campo em branco: ao abrir, o ' +
+    'próprio agente mostra uma janela pedindo só o token.'
   );
   TokenPage.Add('Token do Agente (cole aqui):', False);
   TokenPage.Values[0] := TokenParam;
@@ -192,8 +200,7 @@ begin
     Token := Trim(TokenPage.Values[0]);
     if Token = '' then
     begin
-      MsgBox('Cole o Token do Agente copiado do painel do iPepper para continuar.', mbError, MB_OK);
-      Result := False;
+      // Token opcional: o agente abre a janela de configuração na 1ª execução.
       Exit;
     end;
     if (Length(Token) < 16) or (Length(Token) > 512) then
@@ -242,14 +249,7 @@ begin
 
   if Token = '' then
   begin
-    Log('Token do Agente não informado; config.json não foi gravado.');
-    if not WizardSilent then
-      MsgBox(
-        'O Token do Agente não foi informado, então o agente ainda não está configurado.' + #13#10 +
-        'Use o atalho "Reconfigurar Token - {#MyAppShortName}" no Menu Iniciar para colar o token.',
-        mbInformation,
-        MB_OK
-      );
+    Log('Token do Agente não informado; o agente vai pedir o token na primeira execução.');
     Exit;
   end;
 
@@ -266,8 +266,9 @@ begin
   end;
 
   // O início do agente (oculto) é feito pela entrada [Run] com
-  // `Flags: postinstall` e `Check: AgentIsConfigured` — vale tanto para a
-  // instalação interativa (ao clicar em Concluir) quanto para a silenciosa.
+  // `Flags: postinstall` — vale tanto para a instalação interativa (ao clicar
+  // em Concluir) quanto para a silenciosa. Como o token já está salvo, o agente
+  // sobe direto na bandeja, sem abrir janela nenhuma.
   Log('Token do Agente salvo; o agente será iniciado oculto ao final da instalação.');
 end;
 
@@ -278,15 +279,16 @@ begin
     if AgentIsConfigured() then
       WizardForm.FinishedLabel.Caption :=
         'O {#MyAppShortName} foi instalado e já está rodando em segundo plano (sem janela). ' +
-        'Ele inicia junto com o Windows e imprime os pedidos automaticamente.' +
-        #13#10#13#10 +
-        'Para trocar o Token do Agente, use o atalho "Reconfigurar Token - {#MyAppShortName}" no Menu Iniciar.'
+        'Ele inicia junto com o Windows, fica na bandeja do sistema (perto do relógio) ' +
+        'e imprime os pedidos automaticamente.' +
+        Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+        'Clique no ícone da bandeja para ver o status, testar a impressão ou trocar o Token do Agente.'
     else
       WizardForm.FinishedLabel.Caption :=
-        'O {#MyAppShortName} foi instalado, mas ainda falta o Token do Agente.' +
-        #13#10#13#10 +
-        'Abra o atalho "Reconfigurar Token - {#MyAppShortName}" no Menu Iniciar, cole o token copiado do painel e clique em OK. ' +
-        'Depois disso o agente passa a imprimir os pedidos sozinho, sem janela.';
+        'O {#MyAppShortName} foi instalado e vai abrir uma janela pedindo o Token do Agente.' +
+        Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+        'Cole o token copiado do painel e clique em OK. Depois disso ele fica na bandeja do sistema ' +
+        'e imprime os pedidos sozinho, sem janela.';
   end;
 end;
 
