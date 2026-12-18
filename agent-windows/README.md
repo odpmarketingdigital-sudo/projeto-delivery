@@ -17,8 +17,15 @@ e envia os bytes ESC/POS diretamente às impressoras (rede ou USB/local).
 | --- | --- |
 | `ipepper-print-agent.cjs` | Código do agente (Node.js sem dependências externas; apenas builtins). |
 | `build.cjs` | Build do `.exe` Windows com `@yao-pkg/pkg` e, opcionalmente, do instalador Inno Setup. |
-| `installer/ipepper-print-agent.iss` | Script do instalador Inno Setup 6 (atalhos, autostart, coleta de URL/token). |
+| `installer/ipepper-print-agent.iss` | Script do instalador Inno Setup 6 (coleta só o token, grava `config.json`, atalhos, autostart). |
 | `start-hidden.vbs` | Inicia o agente em segundo plano (sem janela de console). |
+| `reconfigure-token.vbs` | Janela simples para trocar o Token do Agente sem terminal (grava `config.json` e reinicia o agente). |
+
+> Os arquivos `.vbs` devem ficar em **ASCII puro**: o Windows Script Host lê
+> `.vbs` com a página de código ANSI do Windows (não UTF-8), então acentos em
+> textos de `MsgBox`/`InputBox` ficariam corrompidos. Por isso
+> `reconfigure-token.vbs` usa a função `T("...")`, que converte escapes
+> `\uXXXX` em caracteres Unicode via `ChrW`.
 
 `dist/`, `out/` e `build/` são gerados pelo build e ignorados pelo Git.
 
@@ -32,6 +39,16 @@ e envia os bytes ESC/POS diretamente às impressoras (rede ou USB/local).
 O `.exe` do agente pode ser gerado em Linux/macOS/Windows (cross-compile do
 pkg). Já o instalador Inno Setup precisa ser compilado no Windows.
 
+### Bytecode V8 e build cruzado
+
+Por padrão o build passa `--no-bytecode --public --public-packages "*"` para o
+`@yao-pkg/pkg`: o `.exe` embute o JavaScript fonte em vez do bytecode V8. Isso
+evita o erro `V8 rejected the bytecode cache` ao compilar para Windows em
+Linux/macOS (o bytecode gerado no host fica preso à versão do V8 do host e é
+rejeitado no alvo). Como o agente só usa builtins do Node, embutir o fonte é
+seguro e o `.exe` continua compatível com Windows x64. Use `--bytecode` somente
+se estiver compilando no mesmo SO/versão do Node do alvo.
+
 ## Build
 
 ```bash
@@ -41,6 +58,7 @@ npm run print-agent:build
 # Equivalente com opções:
 node agent-windows/build.cjs
 node agent-windows/build.cjs --target=node22-win-x64
+node agent-windows/build.cjs --bytecode   # só no mesmo SO/versão do alvo
 
 # Gera o .exe e o instalador (no Windows, com Inno Setup 6)
 node agent-windows/build.cjs --installer
@@ -57,8 +75,22 @@ Saídas em `agent-windows/dist/`:
 Opções/variáveis úteis:
 
 - `--target=<triple>`: alvo do pkg (padrão `node22-win-x64`);
+- `--bytecode`: reativa o bytecode V8 (padrão é JS fonte, ver acima);
 - `--iscc=<caminho>` ou `ISCC_EXE`: caminho do `ISCC.exe` do Inno Setup 6;
 - `PKG_SPEC`: pacote do pkg (padrão `@yao-pkg/pkg`).
+
+Comando exato para compilar só o instalador no Windows (com o `.exe` já gerado
+em `agent-windows/dist/iPepperPrintAgent.exe`):
+
+```bat
+ISCC.exe /DMyAppVersion=1.0.0 agent-windows\installer\ipepper-print-agent.iss
+```
+
+Ou, usando o build (detecta o ISCC.exe do Inno Setup 6 automaticamente):
+
+```bat
+node agent-windows\build.cjs --skip-exe --installer
+```
 
 ## Instalação na loja
 
@@ -67,27 +99,33 @@ Opções/variáveis úteis:
    gere/copie o **token do agente** (`ipra_...`).
 2. Execute `iPepperPrintAgentSetup.exe` no PC da loja (não precisa de admin;
    instala em `%LOCALAPPDATA%\Programs\iPepperPrintAgent`).
-3. Na página **Configuração do agente** do instalador, informe a **URL do
-   sistema** (`https://seu-dominio.com.br`) e o **token** copiado.
-4. O instalador executa `iPepperPrintAgent.exe --setup ...` para salvar a
-   configuração e validar o token no servidor, cria o atalho de inicialização
-   automática (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) e inicia o
-   agente em segundo plano.
+3. Na página **Token do Agente** do instalador, cole o token copiado do painel
+   e clique em **Avançar**. A URL do sistema já vem preenchida com
+   `https://ipepper.com.br` — só aparece uma página para trocá-la se a opção
+   **Usar outro endereço do sistema (testes locais)** for marcada.
+4. O instalador grava `%APPDATA%\iPepperPrintAgent\config.json` automaticamente
+   (sem terminal) e, ao clicar em **Concluir**, inicia o agente em segundo plano
+   via `start-hidden.vbs` (sem janela preta de CMD). O autostart é criado em
+   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, também oculto.
 
 Atalhos criados no Menu Iniciar:
 
-- **Configurar iPepper Print Agent** — abre o assistente (`--setup`) para
-  reconfigurar URL/token (útil após gerar um novo token no painel);
-- **Iniciar iPepper Print Agent agora** — inicia o agente sem janela;
+- **Reconfigurar Token - iPepper Impressão** — abre uma janela simples para
+  colar o novo Token do Agente (grava `config.json` e reinicia o agente, sem
+  terminal);
+- **Iniciar iPepper Impressão agora** — inicia o agente sem janela;
 - **Abrir pasta de configuração e logs** — abre `%APPDATA%\iPepperPrintAgent`.
 
 Para desinstalar: Configurações do Windows → Aplicativos → **iPepper Print
 Agent** (remove atalhos, autostart e a pasta de configuração/logs).
 
-Instalação silenciosa/desatendida (parâmetros `APIURL` e `TOKEN`):
+Instalação silenciosa/desatendida (parâmetros `APIURL` e `TOKEN`; a URL padrão é
+`https://ipepper.com.br`):
 
 ```powershell
-iPepperPrintAgentSetup.exe /VERYSILENT /APIURL="https://seu-dominio.com.br" /TOKEN="ipra_..."
+iPepperPrintAgentSetup.exe /VERYSILENT /TOKEN="ipra_..."
+# ou, para testes locais:
+iPepperPrintAgentSetup.exe /VERYSILENT /APIURL="http://localhost:3000" /TOKEN="ipra_..."
 ```
 
 ## Configuração e estado local
@@ -162,8 +200,9 @@ Comportamento relevante:
    `iPepperPrintAgent.exe --once` em um terminal para ver o ciclo completo.
 3. Gere um cupom de teste no painel (**Impressão & Agente Local**) e confira o
    status na fila.
-4. Se o token foi regenerado no painel: copie o novo token e rode o atalho
-   **Configurar iPepper Print Agent** (ou `--setup`) no PC da loja.
+4. Se o token foi regenerado no painel: copie o novo token e abra o atalho
+   **Reconfigurar Token - iPepper Impressão** no PC da loja (ele grava
+   `config.json` e reinicia o agente; para linha de comando use `--setup`).
 5. Verifique se o PC da loja consegue acessar a URL do sistema e, no modo rede,
    a impressora na porta 9100 (firewall/rede local).
 

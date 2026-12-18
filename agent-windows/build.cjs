@@ -10,9 +10,20 @@
  *    `dist/iPepperPrintAgentSetup.exe` a partir de
  *    `installer/ipepper-print-agent.iss` (requer Inno Setup 6 no Windows).
  *
+ * Sobre o bytecode V8:
+ *   Por padrão o build usa `--no-bytecode --public --public-packages "*"`.
+ *   O `.exe` passa a embutir o JavaScript fonte em vez do bytecode V8.
+ *   Isso elimina o erro `V8 rejected the bytecode cache` em build cruzado
+ *   (Linux/macOS -> Windows ou Node diferente do alvo), porque o bytecode
+ *   gerado no host fica preso à versão/flags do V8 do host e é rejeitado no
+ *   Windows. O agente usa apenas builtins do Node, então embutir o fonte é
+ *   seguro e mantém o `.exe` compatível com Windows x64.
+ *   Use `--bytecode` apenas se estiver compilando no mesmo SO/versão do alvo.
+ *
  * Uso:
  *   node agent-windows/build.cjs
  *   node agent-windows/build.cjs --target=node22-win-x64
+ *   node agent-windows/build.cjs --bytecode
  *   node agent-windows/build.cjs --installer
  *   node agent-windows/build.cjs --installer --iscc="C:\...\ISCC.exe"
  *   node agent-windows/build.cjs --skip-exe --installer
@@ -43,6 +54,7 @@ function printUsage() {
       "Uso: node agent-windows/build.cjs [opções]",
       "",
       "  --target=<triple>   alvo do pkg (padrão: node22-win-x64)",
+      "  --bytecode          compila bytecode V8 (só use no mesmo SO/versão do alvo)",
       "  --skip-exe          não reconstrói o .exe (reaproveita dist/)",
       "  --installer         compila também o instalador Inno Setup",
       "  --iscc=<caminho>    caminho do ISCC.exe do Inno Setup 6",
@@ -54,6 +66,7 @@ function printUsage() {
 function parseArgs(argv) {
   const options = {
     target: DEFAULT_TARGET,
+    bytecode: false,
     skipExe: false,
     installer: false,
     iscc: null,
@@ -62,6 +75,8 @@ function parseArgs(argv) {
   for (const arg of argv) {
     if (arg === "--help" || arg === "-h") {
       options.help = true;
+    } else if (arg === "--bytecode") {
+      options.bytecode = true;
     } else if (arg === "--skip-exe") {
       options.skipExe = true;
     } else if (arg === "--installer") {
@@ -180,7 +195,7 @@ function main() {
   if (!options.skipExe) {
     fs.rmSync(EXE_PATH, { force: true });
     const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
-    runCommand(npxCommand, [
+    const pkgArgs = [
       "--yes",
       PKG_SPEC,
       ENTRY,
@@ -190,7 +205,21 @@ function main() {
       EXE_PATH,
       "--compress",
       "GZip",
-    ]);
+    ];
+    if (options.bytecode) {
+      console.log(
+        "Bytecode V8: ativado (use somente se o host for igual ao alvo)."
+      );
+    } else {
+      console.log(
+        "Bytecode V8: desativado (JS fonte embutido; evita o erro \"V8 rejected the bytecode cache\" em build cruzado)."
+      );
+      // Sem bytecode o pkg embute o JavaScript fonte. `--public` e
+      // `--public-packages "*"` são exigidos pelo pkg nesse modo e liberam os
+      // arquivos do próprio app e de qualquer pacote.
+      pkgArgs.push("--no-bytecode", "--public", "--public-packages", "*");
+    }
+    runCommand(npxCommand, pkgArgs);
     if (!fs.existsSync(EXE_PATH)) {
       throw new Error(`O pkg terminou sem gerar ${EXE_PATH}.`);
     }

@@ -347,7 +347,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     if (
       agentToken.token &&
       !window.confirm(
-        "Gerar um novo token invalida o token atual. O agente instalado precisará ser reconfigurado. Deseja continuar?"
+        "Gerar um novo token desativa o token atual, então o agente da loja para de imprimir até receber o novo token. Depois de copiar o novo token, abra o atalho Reconfigurar Token - iPepper Impressão no PC da loja e cole-o. Deseja continuar?"
       )
     ) {
       return;
@@ -369,7 +369,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
       }
       setAgentToken(normalizeAgentTokenResponse(data));
       setFeedback(
-        "Novo token do agente gerado. Copie o token e informe no instalador do iPepper Print Agent."
+        "Novo token gerado. Clique em Copiar token e cole no campo Token do Agente (no instalador ou no atalho Reconfigurar Token - iPepper Impressão)."
       );
     } catch (err) {
       setError(
@@ -386,7 +386,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     if (!establishmentId || !agentToken.token) return;
     if (
       !window.confirm(
-        "Revogar o token? O agente instalado deixará de imprimir até receber um novo token."
+        "Revogar o token? O agente da loja deixa de imprimir até você gerar um novo token e colá-lo no atalho Reconfigurar Token - iPepper Impressão."
       )
     ) {
       return;
@@ -627,10 +627,12 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               Agente de impressão (Windows)
             </p>
             <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              Token usado pelo instalável <strong>iPepper Print Agent</strong>{" "}
-              para consultar a fila em <code>/api/print/agent/poll</code> e
-              confirmar em <code>/api/print/agent/ack</code>. O PC da loja não
-              recebe chaves do Supabase nem precisa de terminal ou{" "}
+              O <strong>iPepper Impressão</strong> é o programinha instalado no
+              PC da loja que consulta a fila em{" "}
+              <code>/api/print/agent/poll</code>, envia os pedidos para a
+              impressora térmica e confirma em{" "}
+              <code>/api/print/agent/ack</code>. Ele usa só este token — o PC da
+              loja não recebe chaves do Supabase e não precisa de terminal ou{" "}
               <code>.env.local</code>.
             </p>
           </div>
@@ -714,15 +716,39 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               </button>
             </div>
           </div>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-            No instalador do agente, informe a URL pública do sistema (ex.:{" "}
-            <code>https://seu-dominio.com.br</code>) e cole este token no campo
-            de configuração — ele fica salvo localmente em{" "}
-            <code>%APPDATA%\\iPepperPrintAgent\\config.json</code>.
-            {agentTokenUpdatedLabel
-              ? ` Token atualizado em ${agentTokenUpdatedLabel}.`
-              : ""}
-          </p>
+          <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              Como instalar (passo a passo)
+            </p>
+            <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
+              <li>
+                <strong>Baixe e instale</strong> o arquivo{" "}
+                <code>iPepperPrintAgentSetup.exe</code> no PC da loja e só
+                avance clicando em “Avançar / Instalar / Concluir”.
+              </li>
+              <li>
+                <strong>Cole o token</strong> acima no campo “Token do Agente”
+                do instalador (use o botão <strong>Copiar token</strong> aqui do
+                painel).
+              </li>
+              <li>
+                <strong>Pronto!</strong> O agente já inicia sozinho junto com o
+                Windows, fica invisível em segundo plano e começa a imprimir os
+                pedidos.
+              </li>
+            </ol>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+              O endereço do sistema já vem preenchido no instalador e o token
+              fica salvo localmente em{" "}
+              <code>%APPDATA%\iPepperPrintAgent\config.json</code>. Para trocar
+              o token depois, use o atalho{" "}
+              <strong>Reconfigurar Token - iPepper Impressão</strong> no Menu
+              Iniciar (não precisa de terminal).
+              {agentTokenUpdatedLabel
+                ? ` Token atualizado em ${agentTokenUpdatedLabel}.`
+                : ""}
+            </p>
+          </div>
         </div>
       </div>
 
