@@ -53,11 +53,18 @@ export async function requireMenuAccess(): Promise<MenuGuard> {
 }
 
 /**
- * Retorna o `establishment_id` (uuid) do estabelecimento pertencente ao
- * usuário informado, ou `null` se ele não tiver um estabelecimento.
+ * Retorna o `establishment_id` (uuid) do estabelecimento do usuário
+ * informado, ou `null` se ele não tiver um.
  *
- * Usado para que um `admin` nunca precise (nem consiga) inventar um
- * `establishment_id` — o servidor resolve o correto a partir da sessão.
+ * Ordem:
+ *  1. loja própria (`establishments.user_id` = dono/admin);
+ *  2. vínculo ativo como membro da equipe (`establishment_members.user_id`,
+ *     migração 20261218000001) — o membro opera a loja à qual foi vinculado.
+ *
+ * Usado para que um `admin`/membro nunca precise (nem consiga) inventar um
+ * `establishment_id` — o servidor resolve o correto a partir da sessão. A
+ * permissão fina do membro (qual módulo pode tocar) é validada no middleware
+ * (`lib/permissions.ts` → `permissionForApiRequest`) e nas rotas de equipe.
  */
 export async function getOwnedEstablishmentId(
   userId: string
@@ -69,7 +76,23 @@ export async function getOwnedEstablishmentId(
     .eq("user_id", userId)
     .maybeSingle();
 
-  return data?.id ?? null;
+  if (data?.id) return data.id;
+
+  // Vínculo de equipe (tabela criada na migração de Equipe e Permissões;
+  // em bases sem a migração a leitura falha e o resultado segue `null`).
+  const { data: member, error: memberError } = await adminClient
+    .from("establishment_members")
+    .select("establishment_id")
+    .eq("user_id", userId)
+    .eq("active", true)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (memberError) return null;
+
+  return (member as { establishment_id?: string | null } | null)
+    ?.establishment_id ?? null;
 }
 
 /**

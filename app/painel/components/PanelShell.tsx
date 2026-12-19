@@ -16,6 +16,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { AuthUser } from "@/context/AuthContext";
 import { LogoutButton } from "@/app/components/LogoutButton";
+import { firstAllowedRoute } from "@/lib/permissions";
 import { WAITER_HOME_PATH } from "@/lib/waiterMode";
 import { SidebarGroup } from "./SidebarGroup";
 import {
@@ -41,6 +42,9 @@ import {
  */
 export { resolvePanelPage };
 export type { PanelPage };
+
+/** Lista vazia estável para o membro sem módulos (mantém o `useMemo` do menu). */
+const EMPTY_MEMBER_PERMISSIONS: readonly string[] = [];
 
 /**
  * Casca visual do painel: menu lateral esquerdo escuro (#0d0f12) + área de
@@ -444,10 +448,21 @@ function SidebarBody({
   const canOpenProfile = !isWaiterMode;
 
   /**
+   * Membro da equipe (`establishment_members`): o menu é filtrado pelos
+   * módulos liberados. `null` = acesso total (admin dono da loja e super
+   * admin), quando `isStoreNavItemVisible` libera todos os itens.
+   */
+  const memberPermissions =
+    currentUser.role === "member"
+      ? (currentUser.permissions ?? EMPTY_MEMBER_PERMISSIONS)
+      : null;
+
+  /**
    * Menu do modo atual: garçom e super admin são listas planas (`WAITER_NAV`,
    * `SAAS_NAV`); a loja usa `STORE_NAV` (com grupos colapsáveis) mais
    * `STORE_FOOTER_NAV` (Assinatura, fixa no rodapé). `resolveVisibleNav`
-   * aplica `isStoreNavItemVisible` e descarta grupos que ficariam vazios.
+   * aplica `isStoreNavItemVisible` (permissões do membro) e descarta os grupos
+   * que ficariam vazios.
    */
   const { navNodes, footerItems } = useMemo<{
     navNodes: NavNode[];
@@ -455,11 +470,13 @@ function SidebarBody({
   }>(() => {
     if (isWaiterMode) return { navNodes: WAITER_NAV, footerItems: [] };
     if (isSuperAdmin) return { navNodes: SAAS_NAV, footerItems: [] };
+    const isVisible = (item: NavItem) =>
+      isStoreNavItemVisible(item, memberPermissions);
     return {
-      navNodes: resolveVisibleNav(STORE_NAV, isStoreNavItemVisible),
-      footerItems: STORE_FOOTER_NAV.filter(isStoreNavItemVisible),
+      navNodes: resolveVisibleNav(STORE_NAV, isVisible),
+      footerItems: STORE_FOOTER_NAV.filter(isVisible),
     };
-  }, [isWaiterMode, isSuperAdmin]);
+  }, [isWaiterMode, isSuperAdmin, memberPermissions]);
 
   /** Grupos abertos/fechados manualmente pelo usuário (localStorage). */
   const sidebarGroups = useSyncExternalStore(
@@ -511,12 +528,31 @@ function SidebarBody({
     }
   }, [currentPage, navNodes, sidebarGroups]);
 
-  /** Rótulo do rodapé: no salão o que importa é o modo, não o plano. */
+  /**
+   * Rótulo do rodapé: no salão o que importa é o modo; para o membro da
+   * equipe, o cargo cadastrado pelo dono (ex.: "Garçom"); para o admin, o
+   * nome da loja.
+   */
   const roleLabel = isWaiterMode
     ? "Modo garçom"
     : isSuperAdmin
       ? "Super Admin"
-      : currentUser.establishment || "Administrador";
+      : currentUser.role === "member"
+        ? currentUser.roleLabel || "Equipe"
+        : currentUser.establishment || "Administrador";
+
+  /**
+   * Início do painel para o papel atual. O membro da equipe cai no primeiro
+   * módulo liberado (pode não ter Pedidos/Dashboard) — o mesmo destino do
+   * pós-login (`/auth/continuar`).
+   */
+  const homeHref = isWaiterMode
+    ? WAITER_HOME_PATH
+    : isSuperAdmin
+      ? "/painel/admin"
+      : currentUser.role === "member"
+        ? firstAllowedRoute(currentUser.permissions ?? EMPTY_MEMBER_PERMISSIONS)
+        : "/painel";
 
   const initials = (currentUser.name ?? "")
     .split(" ")
@@ -577,16 +613,16 @@ function SidebarBody({
         }`}
       >
         <Link
-          href={
-            isWaiterMode ? WAITER_HOME_PATH : isSuperAdmin ? "/painel/admin" : "/painel"
-          }
+          href={homeHref}
           onClick={handleNavigate}
           aria-label={
             isWaiterMode
               ? "Ipepper — ir para as mesas"
               : isSuperAdmin
                 ? "Ipepper — ir para a Dashboard SaaS"
-                : "Ipepper — ir para Pedidos"
+                : currentUser.role === "member"
+                  ? "Ipepper — ir para o início"
+                  : "Ipepper — ir para Pedidos"
           }
           className="flex min-w-0 items-center justify-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
         >

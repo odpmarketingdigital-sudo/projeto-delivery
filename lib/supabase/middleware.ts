@@ -2,6 +2,12 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { isAsaasWebhookPath } from "@/lib/asaasWebhookPaths";
+import {
+  canAccessApiRequest,
+  canAccessPanelPath,
+  firstAllowedRoute,
+  sanitizePermissions,
+} from "@/lib/permissions";
 import { hasEstablishmentForUser } from "@/lib/supabase/establishments";
 import {
   WAITER_MODE_COOKIE,
@@ -369,6 +375,52 @@ export async function updateSession(request: NextRequest) {
     }
   }
 
+  /**
+   * EQUIPE E PERMISSÕES (`lib/permissions.ts`) — papel `member`.
+   *
+   * O membro da equipe só abre os módulos liberados em
+   * `establishment_members.permissions`. A checagem é feita aqui, no servidor,
+   * para não depender do menu escondido:
+   *  - página do painel fora do escopo → 307 para `firstAllowedRoute`;
+   *  - API de painel sem a permissão do módulo → 403 em JSON. Rotas
+   *    compartilhadas (ex.: `GET /api/products` usado por Cardápio, Mesas e
+   *    PDV) aceitam **qualquer uma** das permissões listadas em
+   *    `permissionForApiRequest` (`canAccessApiRequest`).
+   *
+   * As permissões são lidas com o cliente da sessão (RLS
+   * `establishment_members_select_self`). Erro de leitura (ex.: migração
+   * pendente) é *fail-open*, como o paywall: o `<PainelGuard>` repete a regra no
+   * cliente. Sem vínculo ativo, a lista fica vazia e só `/painel/perfil` abre.
+   */
+  if (user && user.user_metadata?.role === "member") {
+    const memberPermissions = await resolveMemberPermissions(supabase, user.id);
+
+    if (memberPermissions !== null) {
+      if (isPainelRoute && !isWaiterMode) {
+        if (!canAccessPanelPath(pathname, memberPermissions)) {
+          const target = firstAllowedRoute(memberPermissions);
+          if (target !== pathname) {
+            return redirectToPath(request, target, redirectResponse);
+          }
+        }
+      }
+
+      if (pathname.startsWith("/api")) {
+        if (!canAccessApiRequest(pathname, request.method, memberPermissions)) {
+          return withSessionCookies(
+            NextResponse.json(
+              {
+                error:
+                  "Você não tem permissão para acessar este módulo. Fale com o administrador da loja.",
+              },
+              { status: 403 }
+            )
+          );
+        }
+      }
+    }
+  }
+
   // Usuário já autenticado não precisa ver login/cadastro: a decisão final
   // (`/painel` × `/completar-cadastro`) fica em `/auth/continuar`.
   if (isAuthEntryRoute && user) {
@@ -444,12 +496,32 @@ async function decidePostAuth(
     return redirectToConfirmEmail(request, user.email, redirect);
   }
 
-  if ((await resolveRole(supabase, user)) === "super_admin") {
+  const role = await resolveRole(supabase, user);
+
+  if (role === "super_admin") {
     console.log("[auth/continuar] super_admin — indo para o painel admin", {
       userId: user.id,
     });
 
     return redirectToPath(request, ADMIN_PATH, redirect);
+  }
+
+  /**
+   * Membro da equipe (`establishment_members`): cai direto no primeiro módulo
+   * liberado (o Dashboard/Pedidos pode não estar nas permissões dele). Sem
+   * nenhum módulo, `firstAllowedRoute` devolve `/painel/perfil` — tela que
+   * explica o acesso restrito e permite sair.
+   */
+  if (role === "member") {
+    const permissions = await resolveMemberPermissions(supabase, user.id);
+    const target = firstAllowedRoute(permissions ?? []);
+
+    console.log("[auth/continuar] membro da equipe — indo para o primeiro módulo liberado", {
+      userId: user.id,
+      target,
+    });
+
+    return redirectToPath(request, target, redirect);
   }
 
   const hasStore = await hasEstablishmentForUser(supabase, user.id);
@@ -502,5 +574,51 @@ async function resolveRole(
 
   const role = (data as { role?: string | null } | null)?.role;
   return typeof role === "string" && role.length > 0 ? role : null;
+}
+
+/**
+ * Permissões do membro da equipe (papel `member`), lidas com a sessão.
+ *
+ * Devolve:
+ *  - array de chaves (`[]` quando não há vínculo ativo ou o registro está
+ *    desativado) — o membro só abre o que está aqui;
+ *  - `null` quando não foi possível ler (`fail-open`): o `<PainelGuard>` repete
+ *    a checagem no cliente, e a API `/api/team*` continua protegida no servidor.
+ *
+ * RLS: `establishment_members_select_self` permite ao usuário ler o próprio
+ * vínculo. Em bases sem a migração de Equipe a consulta falha e cai no
+ * `fail-open` (comportamento anterior preservado).
+ */
+async function resolveMemberPermissions(
+  supabase: SupabaseClient,
+  userId: string
+): Promise<string[] | null> {
+  try {
+    const { data, error } = await supabase
+      .from("establishment_members")
+      .select("permissions, active")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      console.warn("[middleware] falha ao ler permissões do membro", {
+        userId,
+        code: error.code,
+      });
+      return null;
+    }
+
+    if (!data) return [];
+
+    const row = data as { permissions?: unknown; active?: boolean | null };
+    if (row.active === false) return [];
+
+    return sanitizePermissions(row.permissions);
+  } catch (error) {
+    console.warn("[middleware] erro ao ler permissões do membro", error);
+    return null;
+  }
 }
 

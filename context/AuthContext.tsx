@@ -11,10 +11,18 @@ import {
   type ReactNode,
 } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { sanitizePermissions } from "@/lib/permissions";
 import type { User } from "@supabase/supabase-js";
 
-/** Papéis com acesso ao painel administrativo. */
-export type AuthRole = "super_admin" | "admin";
+/**
+ * Papéis com acesso ao painel administrativo.
+ *
+ * - `super_admin` → dono do SaaS (`/painel/admin`);
+ * - `admin` → dono da loja (acesso total ao painel da própria loja);
+ * - `member` → membro da equipe (`establishment_members`): só os módulos
+ *   liberados em `permissions` (ver `lib/permissions.ts`).
+ */
+export type AuthRole = "super_admin" | "admin" | "member";
 
 /** Usuário atualmente autenticado (sessão do Supabase + perfil). */
 export interface AuthUser {
@@ -23,6 +31,17 @@ export interface AuthUser {
   email: string;
   role: AuthRole;
   establishment?: string;
+  /**
+   * Permissões do membro da equipe (apenas para `role === "member"`).
+   *
+   * `null`/`undefined` → acesso total (admin/super admin). Array (mesmo vazio)
+   * → módulos liberados no registro ativo de `establishment_members`.
+   */
+  permissions?: string[] | null;
+  /** Cargo exibido no painel (ex.: "Garçom"), vindo de `role_label`. */
+  roleLabel?: string;
+  /** Id do vínculo em `establishment_members` (membro da equipe). */
+  memberId?: string;
   /**
    * Situação da confirmação de e-mail (`auth.users.email_confirmed_at`).
    *
@@ -48,8 +67,21 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 /** Normaliza o papel vindo do banco para os valores aceitos pelo painel. */
 function normalizeRole(role: unknown): AuthRole | null {
-  if (role === "super_admin" || role === "admin") return role;
+  if (role === "super_admin" || role === "admin" || role === "member") {
+    return role;
+  }
   return null;
+}
+
+/** Linha de `establishment_members` lida pelo membro da equipe (RLS self). */
+interface MemberRow {
+  id?: string | null;
+  name?: string | null;
+  email?: string | null;
+  role_label?: string | null;
+  permissions?: unknown;
+  active?: boolean | null;
+  establishment_id?: string | null;
 }
 
 /** Lê um metadado textual do `user_metadata`, se existir. */
@@ -111,6 +143,23 @@ async function fetchEmailConfirmation(): Promise<boolean | undefined> {
  * dependem de `currentUser` (assinatura, estabelecimentos) — causando cascatas
  * de requisições e piscadas de "Carregando...".
  */
+/**
+ * `true` quando as duas listas de permissões são equivalentes.
+ *
+ * `null` (ou ausente) representa "acesso total" (admin/super admin); arrays
+ * vazios representam membro sem módulos liberados — são estados diferentes.
+ */
+function samePermissions(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined
+): boolean {
+  const left = Array.isArray(a) ? a : null;
+  const right = Array.isArray(b) ? b : null;
+  if (left === null || right === null) return left === right;
+  if (left.length !== right.length) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
 function sameAuthUser(a: AuthUser | null, b: AuthUser): boolean {
   return (
     a !== null &&
@@ -119,7 +168,10 @@ function sameAuthUser(a: AuthUser | null, b: AuthUser): boolean {
     a.email === b.email &&
     a.role === b.role &&
     a.establishment === b.establishment &&
-    a.emailConfirmed === b.emailConfirmed
+    a.emailConfirmed === b.emailConfirmed &&
+    a.roleLabel === b.roleLabel &&
+    a.memberId === b.memberId &&
+    samePermissions(a.permissions, b.permissions)
   );
 }
 
@@ -172,6 +224,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      /**
+       * Membro da equipe (`establishment_members`): permissões e cargo vêm do
+       * vínculo ativo, lido com a sessão (RLS `establishment_members_select_self`).
+       * Sem vínculo — ou com `active = false` — o usuário segue autenticado, mas
+       * com `permissions: []`: o guard mostra a tela de acesso restrito.
+       */
+      let permissions: string[] | null = null;
+      let roleLabel: string | undefined;
+      let memberId: string | undefined;
+      let memberName: string | undefined;
+      let establishmentName =
+        data?.establishment ?? metaString(user, "establishment") ?? undefined;
+
+      if (role === "member") {
+        const { data: memberData } = await supabase
+          .from("establishment_members")
+          .select(
+            "id, name, email, role_label, permissions, active, establishment_id"
+          )
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+
+        if (!active) return;
+
+        const member = (memberData as MemberRow | null) ?? null;
+        memberId = member?.id ?? undefined;
+        roleLabel = member?.role_label?.trim() || "Equipe";
+        memberName = member?.name?.trim() || undefined;
+        permissions =
+          member && member.active !== false
+            ? sanitizePermissions(member.permissions)
+            : [];
+
+        // Nome da loja para o cartão da sidebar (RLS `establishments_select_member`).
+        if (member?.establishment_id) {
+          const { data: est } = await supabase
+            .from("establishments")
+            .select("name")
+            .eq("id", member.establishment_id)
+            .maybeSingle();
+          if (!active) return;
+          const name = (est as { name?: unknown } | null)?.name;
+          if (typeof name === "string" && name.trim()) establishmentName = name;
+        }
+      }
+
       // Eventos de auth (montados do JWT) não trazem `email_confirmed_at`:
       // confirma no servidor quando o dado local é desconhecido.
       let emailConfirmed = resolveEmailConfirmation(user);
@@ -182,11 +282,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const nextUser: AuthUser = {
         id: data?.id ?? user.id,
-        name: data?.name ?? metaString(user, "name") ?? "",
+        name:
+          memberName ?? data?.name ?? metaString(user, "name") ?? "",
         email: data?.email ?? user.email ?? "",
         role,
-        establishment:
-          data?.establishment ?? metaString(user, "establishment") ?? undefined,
+        establishment: establishmentName,
+        permissions,
+        roleLabel,
+        memberId,
         emailConfirmed,
       };
       // Preserva a referência quando o perfil não mudou (ver `sameAuthUser`).

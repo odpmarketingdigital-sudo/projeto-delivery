@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { permissionForPanelPage } from "@/lib/permissions";
 import { WAITER_HOME_PATH } from "@/lib/waiterMode";
 
 /**
@@ -38,6 +39,7 @@ export type PanelPage =
   | "config-pagamentos"
   | "config-salao"
   | "config-impressao"
+  | "config-equipe"
   | "perfil"
   | "assinatura"
   | "admin"
@@ -68,6 +70,7 @@ export type NavIconName =
   | "truck"
   | "card"
   | "printer"
+  | "team"
   | "user";
 
 /** Item de menu que aponta direto para uma rota. */
@@ -230,6 +233,19 @@ export const STORE_NAV: NavNode[] = [
         icon: "printer",
       },
       {
+        /**
+         * Equipe e Permissões: cadastro dos membros da loja e dos módulos que
+         * cada um pode abrir (`establishment_members`). Fica no grupo
+         * Configurações, logo antes de Integrações, seguindo o padrão das
+         * demais seções `/painel/configuracoes/*`.
+         */
+        kind: "item",
+        page: "config-equipe",
+        href: "/painel/configuracoes/equipe",
+        label: "Equipe",
+        icon: "team",
+      },
+      {
         kind: "item",
         page: "integracoes",
         href: "/painel/integracoes",
@@ -338,14 +354,24 @@ export const WAITER_NAV: NavItem[] = [
 /**
  * Regras de visibilidade/permissão dos itens do menu de loja.
  *
- * Hoje todas as rotas são liberadas para a loja (o único recorte de permissão
- * do painel é o modo garçom, que usa `WAITER_NAV`). Este é o ponto único para
- * regras de plano no futuro (ex.: esconder "Mesas" sem o recurso): basta
- * devolver `false` para o item — `resolveVisibleNav` propaga a regra e
- * **descarta o grupo que ficar sem nenhum filho visível**.
+ * `permissions` é a lista de módulos do membro da equipe
+ * (`establishment_members.permissions`, ver `lib/permissions.ts`). `null` /
+ * `undefined` representa **acesso total** (admin dono da loja e super admin) —
+ * todos os itens aparecem.
+ *
+ * O vínculo `page` do menu → chave de permissão vive em
+ * `PANEL_PAGE_PERMISSIONS` (lib/permissions.ts), então incluir um módulo novo
+ * não exige mexer aqui. `resolveVisibleNav` propaga o filtro e **descarta o
+ * grupo que ficar sem nenhum filho visível** (ex.: um membro só com `mesas` não
+ * vê o grupo "Configurações").
  */
-export function isStoreNavItemVisible(): boolean {
-  return true;
+export function isStoreNavItemVisible(
+  item: Pick<NavItem, "page">,
+  permissions?: readonly string[] | null
+): boolean {
+  if (!permissions) return true;
+  const required = permissionForPanelPage(item.page);
+  return required === null || permissions.includes(required);
 }
 
 /**
@@ -398,6 +424,8 @@ function resolveSettingsPage(pathname: string): PanelPage {
   if (pathname.startsWith("/painel/configuracoes/salao")) return "config-salao";
   if (pathname.startsWith("/painel/configuracoes/impressao"))
     return "config-impressao";
+  if (pathname.startsWith("/painel/configuracoes/equipe"))
+    return "config-equipe";
   return "config-loja";
 }
 
@@ -565,6 +593,14 @@ const ICON_PATHS: Record<NavIconName, ReactNode> = {
       <path d="M7 8V4.5h10V8" />
       <rect x="3.5" y="8" width="17" height="7.5" rx="1.8" />
       <path d="M7 15.5h10v4H7z" />
+    </>
+  ),
+  /* Configurações › Equipe: duas pessoas (time). */
+  team: (
+    <>
+      <circle cx="9" cy="8" r="3" />
+      <path d="M3.5 19.5a5.5 5.5 0 0 1 11 0" />
+      <path d="M15.5 5.4a3 3 0 0 1 0 5.2M16.5 14.6a5 5 0 0 1 4 4.9" />
     </>
   ),
   /* Perfil do usuário: cabeça e ombros (mesmo traço do ícone "waiter"). */

@@ -52,9 +52,11 @@ function initialsOf(name: string): string {
   );
 }
 
-/** Rótulo do papel exibido no painel. */
-function roleLabelOf(role: AuthUser["role"]): string {
-  return role === "super_admin" ? "Super Admin" : "Administrador";
+/** Rótulo do papel exibido no painel (membro da equipe mostra o cargo). */
+function roleLabelOf(user: AuthUser): string {
+  if (user.role === "super_admin") return "Super Admin";
+  if (user.role === "member") return user.roleLabel?.trim() || "Equipe";
+  return "Administrador";
 }
 
 /**
@@ -370,7 +372,7 @@ function PerfilScreen({ user }: { user: AuthUser }) {
           description="O nome é editável. E-mail, papel e loja vinculada são definidos pelo administrador da plataforma."
           aside={
             <span className="ml-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-              {roleLabelOf(user.role)}
+              {roleLabelOf(user)}
             </span>
           }
         >

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sanitizePermissions } from "@/lib/permissions";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 
 /**
@@ -45,6 +46,42 @@ interface SessionProfile {
   role: string;
   establishment: string | null;
   emailConfirmed: boolean;
+  /** Cargo do membro da equipe (ex.: "Garçom") ou `null` fora do papel `member`. */
+  roleLabel: string | null;
+  /** Módulos liberados do membro (`null` = acesso total, admin/super admin). */
+  permissions: string[] | null;
+}
+
+/** Linha de `establishment_members` lida nas respostas do perfil. */
+interface MemberProfileRow {
+  role_label?: string | null;
+  permissions?: unknown;
+  active?: boolean | null;
+}
+
+/**
+ * Lê o vínculo de equipe do usuário (se existir) e devolve cargo/permissões.
+ * Sem vínculo ativo as permissões viram `[]` — o painel mostra "Acesso
+ * restrito" em vez de liberar módulos.
+ */
+async function readMemberAccess(
+  adminClient: ReturnType<typeof createAdminClient>,
+  userId: string
+): Promise<{ roleLabel: string | null; permissions: string[] }> {
+  const { data } = await adminClient
+    .from("establishment_members")
+    .select("role_label, permissions, active")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  const row = (data as MemberProfileRow | null) ?? null;
+  return {
+    roleLabel: row?.role_label ?? null,
+    permissions:
+      row && row.active !== false ? sanitizePermissions(row.permissions) : [],
+  };
 }
 
 /** Lê um metadado textual do `user_metadata`, se existir. */
@@ -87,17 +124,26 @@ export async function GET() {
     .maybeSingle();
 
   const profile = (data as ProfileRow | null) ?? null;
+  const role = profile?.role ?? metaString(user.user_metadata?.role) ?? "";
+
+  // Membro da equipe: cargo e módulos liberados vêm do vínculo da loja.
+  const memberAccess =
+    role === "member"
+      ? await readMemberAccess(adminClient, user.id)
+      : { roleLabel: null, permissions: null };
 
   const body: { profile: SessionProfile } = {
     profile: {
       id: user.id,
       name: profile?.name ?? metaString(user.user_metadata?.name) ?? "",
       email: profile?.email ?? user.email ?? "",
-      role: profile?.role ?? metaString(user.user_metadata?.role) ?? "",
+      role,
       establishment:
         profile?.establishment ??
         metaString(user.user_metadata?.establishment),
       emailConfirmed: Boolean(user.email_confirmed_at ?? user.confirmed_at),
+      roleLabel: memberAccess.roleLabel,
+      permissions: memberAccess.permissions,
     },
   };
 
@@ -181,13 +227,37 @@ export async function PATCH(request: Request) {
     }
   );
 
+  // 3) Membro da equipe: o nome também aparece na lista de equipe do dono.
+  const role = metaString(user.user_metadata?.role) ?? "";
+  let memberAccess: {
+    roleLabel: string | null;
+    permissions: string[] | null;
+  } = { roleLabel: null, permissions: null };
+
+  if (role === "member") {
+    memberAccess = await readMemberAccess(adminClient, user.id);
+
+    const { error: memberError } = await adminClient
+      .from("establishment_members")
+      .update({ name })
+      .eq("user_id", user.id);
+
+    if (memberError) {
+      console.error("[profile] falha ao atualizar o nome na equipe", memberError, {
+        userId: user.id,
+      });
+    }
+  }
+
   const profile: SessionProfile = {
     id: user.id,
     name,
     email: user.email ?? "",
-    role: metaString(user.user_metadata?.role) ?? "",
+    role,
     establishment: metaString(user.user_metadata?.establishment),
     emailConfirmed: Boolean(user.email_confirmed_at ?? user.confirmed_at),
+    roleLabel: memberAccess.roleLabel,
+    permissions: memberAccess.permissions,
   };
 
   if (metaError) {

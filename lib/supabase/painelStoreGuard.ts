@@ -39,6 +39,10 @@ export async function ensurePainelStore(): Promise<void> {
 
   if (role === null) return;
   if (role === "super_admin") return;
+  // Membro da equipe não tem loja própria (`establishments.user_id`): opera a
+  // loja vinculada em `establishment_members` (migração 20261218000001). Sem
+  // esta saída o onboarding expulsaria todo membro para `/completar-cadastro`.
+  if (role === "member") return;
 
   // Fonte da verdade da interface: o mesmo cliente (RLS
   // `establishments_select_own`) usado por `useEstablishment` no painel.

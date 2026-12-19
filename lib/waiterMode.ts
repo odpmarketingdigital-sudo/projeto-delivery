@@ -1,6 +1,13 @@
 /**
  * Modo Garçom — restrição operacional do painel ao salão (`/painel/mesas`).
  *
+ * **Legado/opcional:** o recorte por pessoa agora é feito pela **Equipe e
+ * Permissões** (`establishment_members` + `lib/permissions.ts`, tela
+ * `/painel/configuracoes/equipe`): cada membro tem o próprio login e os
+ * módulos que pode abrir. O Modo Garçom continua funcionando para restringir
+ * um APARELHO do salão ao login do dono (`WaiterModeCard` +
+ * `establishment_waiter_pins`), sem quebrar nada do que já existe.
+ *
  * O garçom usa o MESMO login do estabelecimento (não é uma conta nova), mas
  * dentro de uma "sessão de garçom" marcada por cookie httpOnly, liberada com o
  * PIN definido pelo dono em `/painel/configuracoes`. Enquanto o cookie existir,

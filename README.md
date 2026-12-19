@@ -109,6 +109,7 @@ seção, agrupadas em **Configurações** na sidebar (`app/painel/configuracoes/
 | `/painel/configuracoes/pagamentos` | Pix Direto, Vale-Refeição e Cartão na entrega | `PUT /api/establishment` |
 | `/painel/configuracoes/salao` | Modo garçom (PIN) e atalho para Mesas | `/api/establishment/waiter-pin` |
 | `/painel/configuracoes/impressao` | Impressão térmica e agente local | `/api/print/*` |
+| `/painel/configuracoes/equipe` | Equipe e Permissões (membros + módulos liberados) | `/api/team*` |
 | `/painel/integracoes` | Sistema de entregas (webhook) e Open Delivery | próprio card |
 
 - A raiz `/painel/configuracoes` **redireciona** para
@@ -139,6 +140,40 @@ avatar é o link, com `title`/`aria-label`.
 | Sair | mesmo `LogoutButton` do painel |
 | Paywall | `/painel/perfil` está em `PAYWALL_BYPASS_PREFIXES` (é dado do próprio cadastro, como `/painel/configuracoes`) |
 | Modo garçom | rota bloqueada (só `/painel/mesas` e `/painel/garcom`); o card do usuário não vira link |
+
+## Equipe e Permissões (`/painel/configuracoes/equipe`)
+
+Evolução do antigo **Modo garçom** (PIN por aparelho): o dono da loja cadastra
+vários membros da equipe (garçom, caixa, marketing…) e escolhe, módulo por
+módulo, o que cada um pode acessar. Cada membro tem o **próprio login** no
+Supabase Auth (`profiles.role = 'member'`) e um vínculo em
+`establishment_members` com cargo (`role_label`) e `permissions text[]`.
+
+| Item | Detalhe |
+| --- | --- |
+| Banco | `supabase/migrations/20261218000001_create_establishment_members.sql` — tabela `establishment_members`, papel `member` em `profiles`, funções `is_establishment_owner`/`is_establishment_member` e RLS (`select self` para o membro, leitura/escrita para o dono + super admin; policy `establishments_select_member`) |
+| Chaves de permissão | [`lib/permissions.ts`](lib/permissions.ts) — `PERMISSION_KEYS`, `PERMISSION_MODULES` (chave, rótulo, descrição, grupo, rota), `hasPermission()`, `firstAllowedRoute()`, `permissionForPanelPath()`, `permissionForApiRequest()` e `canAccessApiRequest()` |
+| Módulos | `dashboard`, `pedidos`, `mesas`, `pdv`, `cardapio`, `clientes`, `cupons`, `fidelidade`, `whatsapp`, `config_loja`, `config_horario`, `config_entrega`, `config_pagamentos`, `config_salao`, `config_impressao`, `integracoes`, `assinatura`, `equipe` |
+| Listagem | `GET /api/team?establishment_id=…` |
+| Criar | `POST /api/team` (`{ name, email, password, role_label, permissions }`) — cria a conta no Auth (`email_confirm: true`, senha inicial definida pelo dono), o `profiles` (`role: member`) e o vínculo; faz rollback da conta Auth se o vínculo falhar |
+| Editar | `PATCH /api/team/[id]` (`{ name?, role_label?, permissions?, active? }`) — sincroniza `profiles.name`/`user_metadata.name` e `profiles.status` |
+| Desativar | `DELETE /api/team/[id]` — **soft delete** (`active = false`), preservando a conta e o histórico de pedidos; `?purge=1` remove o vínculo e devolve a conta ao papel `cliente` |
+| Tela | `app/painel/configuracoes/equipe/` (`page.tsx`, `ConfiguracoesEquipe.tsx`, `TeamMemberModal.tsx`) — lista com badges de permissões e modal com checkboxes agrupados por Operação / Cardápio / Clientes e Marketing / Configurações |
+| Menu | Item **Equipe** (`page: "config-equipe"`, ícone `team`) no grupo Configurações do `panelNav.tsx`; `isStoreNavItemVisible(item, permissions)` filtra os itens e `resolveVisibleNav` descarta grupos vazios |
+| Trava no servidor | `lib/supabase/middleware.ts`: membro sem a permissão da rota é redirecionado (307) para `firstAllowedRoute(permissions)`; API de painel sem a permissão do módulo responde 403. `app/painel/PainelGuard.tsx` repete a checagem no cliente e mostra "Acesso restrito" quando não há nenhum módulo |
+| Pós-login | `/auth/continuar` manda o `member` direto para `firstAllowedRoute(permissions)` (em vez de `/painel`/Dashboard) |
+| Quem gerencia | `admin` dono da loja (sempre a própria loja), `super_admin` (qualquer loja, com `establishment_id`) e `member` com a permissão `equipe` (só concede módulos que já possui). RLS continua restrita ao dono/super admin + leitura do próprio vínculo |
+
+- **Modo garçom (legado/opcional):** `WaiterModeCard`, PIN em
+  `establishment_waiter_pins`, cookie `ipepper_modo_garcom` e `lib/waiterMode.ts`
+  seguem funcionando como antes (restrição do aparelho do salão). Para
+  permissões por pessoa, use a Equipe;
+- **Compatibilidade:** admin/super admin continuam com acesso total
+  (`permissions` nulo); o menu e o pós-login só mudam para `role = 'member'`;
+- **Paywall:** o membro não responde pela assinatura da loja — `PainelGuard` não
+  aplica o paywall nem o aviso de trial para `member`;
+- **Migração:** rode o SQL de `20261218000001_create_establishment_members.sql`
+  no SQL Editor do Supabase antes de abrir `/painel/configuracoes/equipe`.
 
 ## Pix Direto no checkout (sem gateway)
 

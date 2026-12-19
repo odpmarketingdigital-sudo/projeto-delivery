@@ -5,6 +5,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth, type AuthUser } from "@/context/AuthContext";
 import { LogoutButton } from "@/app/components/LogoutButton";
+import {
+  canAccessPanelPath,
+  firstAllowedRoute,
+  MEMBER_FALLBACK_ROUTE,
+} from "@/lib/permissions";
 import { isPaywallBypassRoute } from "@/lib/subscriptions";
 import {
   WAITER_HOME_PATH,
@@ -17,6 +22,9 @@ import {
 import { PanelShell } from "./components/PanelShell";
 import { OverdueBanner } from "./components/OverdueBanner";
 import { TrialNoticeProvider } from "./components/TrialNotice";
+
+/** Lista vazia estável (evita recriar o array a cada render no efeito do guard). */
+const EMPTY_PERMISSIONS: string[] = [];
 
 /**
  * Guard de rotas do painel (Client Component).
@@ -73,6 +81,23 @@ export function PainelGuard({
   const isWaiterBlockedPath =
     isWaiterMode && !isWaiterAllowedPanelPath(pathname ?? "");
 
+  /**
+   * Membro da equipe (`establishment_members`): só abre os módulos liberados.
+   * `isMemberBlockedPath` é verdadeiro quando a rota atual exige uma permissão
+   * que ele não tem (o middleware repete a trava no servidor; aqui é para a
+   * navegação client-side não renderizar a tela restrita nem por um frame).
+   */
+  const isMember = currentUser?.role === "member";
+  const memberPermissions = isMember
+    ? (currentUser?.permissions ?? EMPTY_PERMISSIONS)
+    : EMPTY_PERMISSIONS;
+  const isMemberBlockedPath =
+    isMember && !canAccessPanelPath(pathname ?? "", memberPermissions);
+  /** Primeiro módulo liberado (fallback para `/painel/perfil`). */
+  const memberHomePath = isMember
+    ? firstAllowedRoute(memberPermissions)
+    : MEMBER_FALLBACK_ROUTE;
+
   // Redireciona no máximo uma vez por montagem (evita laços infinitos).
   const hasRedirectedRef = useRef(false);
 
@@ -80,6 +105,8 @@ export function PainelGuard({
   // desviada para não repetir o `replace` a cada re-render, permitindo um
   // novo desvio numa visita posterior.
   const lastStoreRootPathRef = useRef<string | null>(null);
+  /** Última rota bloqueada por permissão do membro (evita laço de replace). */
+  const lastMemberBlockedPathRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Só toma qualquer decisão depois que o carregamento da sessão/perfil
@@ -110,6 +137,19 @@ export function PainelGuard({
       return;
     }
 
+    /**
+     * Membro da equipe em rota sem permissão: volta para o primeiro módulo
+     * liberado (ou `/painel/perfil` quando não há nenhum). O middleware repete a
+     * regra no servidor; aqui evitamos renderizar a tela proibida.
+     */
+    if (isMemberBlockedPath) {
+      if (lastMemberBlockedPathRef.current === pathname) return;
+      lastMemberBlockedPathRef.current = pathname;
+      if (memberHomePath !== pathname) router.replace(memberHomePath);
+      return;
+    }
+    lastMemberBlockedPathRef.current = null;
+
     // E-mail pendente de confirmação: o painel não abre até o clique no link
     // enviado pelo Supabase. O middleware já barra no servidor; esta checagem
     // cobre a navegação client-side (sem novo request ao servidor).
@@ -124,9 +164,10 @@ export function PainelGuard({
     // Nunca navegar para a rota atual: no App Router isso ainda dispara uma
     // nova requisição (recarregando a página) e realimenta o efeito.
     if (isAdminRoute && currentUser?.role !== "super_admin") {
-      if (hasRedirectedRef.current || pathname === "/painel") return;
+      const fallback = isMember ? memberHomePath : "/painel";
+      if (hasRedirectedRef.current || pathname === fallback) return;
       hasRedirectedRef.current = true;
-      router.replace("/painel");
+      router.replace(fallback);
       return;
     }
 
@@ -149,6 +190,9 @@ export function PainelGuard({
     isStoreRoot,
     isEmailUnconfirmed,
     isWaiterBlockedPath,
+    isMember,
+    isMemberBlockedPath,
+    memberHomePath,
     pathname,
     currentUser,
     router,
@@ -249,6 +293,34 @@ export function PainelGuard({
     );
   }
 
+  // 3.1) Membro da equipe em rota sem permissão (ou sem nenhum módulo
+  //      liberado): espera o redirecionamento do efeito acima. Sem módulos, o
+  //      link leva ao perfil, onde o membro entende o estado e pode sair.
+  if (isMemberBlockedPath) {
+    const hasModules = memberPermissions.length > 0;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center">
+          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-2xl text-amber-600">
+            🔒
+          </span>
+          <h1 className="mt-4 text-lg font-bold text-slate-900">Acesso restrito</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            {hasModules
+              ? "Seu usuário não tem acesso a esta tela. Abrindo o primeiro módulo liberado..."
+              : "Seu usuário ainda não tem módulos liberados nesta loja. Fale com o administrador do estabelecimento."}
+          </p>
+          <Link
+            href={memberHomePath}
+            className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-yellow-300"
+          >
+            {hasModules ? "Ir para a tela liberada" : "Ir para o meu perfil"}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   // 4) Rota de admin sem permissão: bloqueia render até o redirecionamento.
   if (isAdminRoute && currentUser.role !== "super_admin") {
     return (
@@ -262,7 +334,7 @@ export function PainelGuard({
             Esta área é exclusiva para Super Administradores.
           </p>
           <Link
-            href="/painel"
+            href={isMember ? memberHomePath : "/painel"}
             className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-yellow-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-yellow-300"
           >
             Voltar para o painel
@@ -325,11 +397,19 @@ function PanelFrame({
     useSubscription();
 
   const isBypassRoute = isPaywallBypassRoute(pathname);
+  /**
+   * Membro da equipe (`role === "member"`) não responde pela assinatura da
+   * loja: o paywall e o aviso de teste são do dono. Sem esta exceção, um
+   * membro com módulo liberado seria mandado para `/painel/assinatura` quando o
+   * plano da loja vencesse — tela que ele não tem permissão de abrir.
+   */
+  const isMember = currentUser.role === "member";
   // Só bloqueia com informação confiável: erro de leitura ou migração
   // pendente liberam o acesso (fail-open).
   const isBlocked =
     !isSuperAdmin && !isLoading && !isSchemaPending && !error && !isActive;
-  const isRedirecting = isBlocked && !isBypassRoute && !isWaiterMode;
+  const isRedirecting =
+    isBlocked && !isBypassRoute && !isWaiterMode && !isMember;
 
   // Redireciona uma única vez por rota bloqueada (evita laço de navegação).
   const lastBlockedPathRef = useRef<string | null>(null);
@@ -350,9 +430,9 @@ function PanelFrame({
       isSuperAdmin={isSuperAdmin}
       isWaiterMode={isWaiterMode}
     >
-      {!isWaiterMode && <OverdueBanner />}
-      {isWaiterMode ? (
-        /* Modo garçom: nada de paywall/aviso de teste no aparelho do salão. */
+      {!isWaiterMode && !isMember && <OverdueBanner />}
+      {isWaiterMode || isMember ? (
+        /* Modo garçom e membro da equipe: nada de paywall/aviso de teste. */
         children
       ) : isLoading ? (
         <PanelStatusScreen
