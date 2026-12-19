@@ -50,3 +50,6 @@ next-env.d.ts
 /agent-windows/dist/
 /agent-windows/out/
 /agent-windows/build/
+
+# instalador do agente publicado por scripts/sync-print-agent-installer.mjs
+/public/downloads/

@@ -11,7 +11,7 @@ import {
 } from "@/lib/waiterMode";
 
 /**
- * Card **Modo garçom** de `/painel/configuracoes`.
+ * Card **Modo garçom** de `/painel/configuracoes/salao`.
  *
  * O dono define aqui um PIN de 4 a 6 dígitos. Esse PIN é o que libera o
  * aparelho do salão em `/painel/garcom`: enquanto o cookie do modo garçom
@@ -27,7 +27,7 @@ import {
  * enviada quando existe — o dono de uma única loja não precisa informar nada.
  */
 interface WaiterModeCardProps {
-  /** Loja selecionada em `/painel/configuracoes` (null enquanto carrega). */
+  /** Loja selecionada em `/painel/configuracoes/salao` (null enquanto carrega). */
   establishmentId: string | null;
 }
 

@@ -1,9 +1,9 @@
 # Webhook de pedidos para o parceiro de entrega
 
 Integração de **saída** (iPepper → parceiro). Quando o lojista liga o recurso em
-`/painel/configuracoes` → *Webhook de Entregas / Parceiros*, cada pedido de
-**entrega** daquele estabelecimento é enviado em JSON para a URL HTTPS
-cadastrada, com assinatura HMAC-SHA256.
+`/painel/integracoes` → *Sistema de entregas* (Webhook de Entregas / Parceiros),
+cada pedido de **entrega** daquele estabelecimento é enviado em JSON para a URL
+HTTPS cadastrada, com assinatura HMAC-SHA256.
 
 Código:
 

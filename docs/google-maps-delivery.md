@@ -186,7 +186,7 @@ Aceita os mesmos campos dentro de `customer`:
 
 ## 5. Regra de preço e raio
 
-Definida pelo lojista em `/painel/configuracoes` (tabela `establishments`):
+Definida pelo lojista em `/painel/configuracoes/entrega` (tabela `establishments`):
 
 | Campo | Significado |
 | --- | --- |
@@ -281,7 +281,7 @@ curl -s -X POST http://localhost:3000/api/delivery-quote \
 | Console: `ApiNotActivatedMapError` / `RefererNotAllowedMapError` | *Maps JavaScript API* ou *Places API (New)* desabilitada, ou domínio fora das restrições da chave | habilite as APIs e adicione o domínio (com `/*`) nas restrições da chave |
 | Console: `RefererNotAllowedMapError` | restrição por referrer não inclui o domínio atual | adicione o domínio (com `/*`) nas restrições da chave |
 | `distance_source` sempre `haversine` | `GOOGLE_MAPS_API_KEY` ausente, Routes API desabilitada, chave com restrição de referrer ou limite de cota | veja o `console.warn` `[googleRoutes] computeRoutes falhou` no log do servidor |
-| Taxa some e vira "taxa fixa" | loja sem `store_cep`/coordenadas, ou endereço sem CEP e sem coordenadas | configure a origem em `/painel/configuracoes`; use o autocomplete no checkout |
+| Taxa some e vira "taxa fixa" | loja sem `store_cep`/coordenadas, ou endereço sem CEP e sem coordenadas | configure a origem em `/painel/configuracoes/entrega`; use o autocomplete no checkout |
 | Pedido grava sem `delivery_distance_km` | migração `20261110000024` não aplicada | rode a migração no Supabase |
 
 ## 10. Privacidade

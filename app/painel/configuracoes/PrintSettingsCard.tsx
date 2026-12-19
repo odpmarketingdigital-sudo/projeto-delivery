@@ -4,11 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import {
   DEFAULT_PRINTER_PORT,
   MAX_PRINT_STATIONS,
+  PRINT_AGENT_INSTALLER_FILE_NAME,
   PRINT_MODE_LABELS,
   PRINT_MODES,
   isFixedPrintStationKey,
   makePrintStationKey,
   normalizePrintSettings,
+  printAgentDownloadUrl,
   printStationTargetLabel,
   validatePrintSettings,
   type PrintSettings,
@@ -20,15 +22,17 @@ import {
  *
  * Configura a largura padrão da bobina (58/80 mm), os setores/impressoras
  * (Balcão/Caixa, Cozinha e setores customizados) com modo rede (`escpos_tcp`,
- * IP + porta 9100), USB/local (`escpos_usb`) ou navegador (`browser`), e as
- * opções de impressão automática. Também permite enfileirar um job de teste
- * ESC/POS, baixar o payload `.bin` para inspeção e gerar/revogar o token do
- * agente de impressão Windows (instalador local).
+ * IP + porta 9100), USB (`escpos_usb`, nome exato da fila no Windows) ou
+ * navegador (`browser`), e as opções de impressão automática. Também permite
+ * baixar o instalador do agente Windows (`iPepperPrintAgentSetup.exe`), gerar
+ * o token do agente, enfileirar um job de teste ESC/POS (acompanhando o status
+ * na fila) e baixar o payload `.bin` para inspeção.
  *
  * Conversa com:
  *  - `GET/PUT /api/print/settings` (configuração em `establishments.print_settings`);
  *  - `POST/DELETE /api/print/settings/agent-token` (token do agente Windows);
  *  - `POST /api/print/jobs { action: "test" }` (enfileira `print_jobs`);
+ *  - `GET /api/print/jobs` (status do último job de teste);
  *  - `GET /api/print/test` (baixa o binário ESC/POS de teste).
  */
 interface PrintSettingsCardProps {
@@ -36,13 +40,45 @@ interface PrintSettingsCardProps {
   establishmentId: string | null;
 }
 
+interface PrintJobSummary {
+  id?: string;
+  status?: string;
+  error_message?: string | null;
+}
+
 interface PrintJobTestResponse {
   queued?: number;
   fallback?: boolean;
   warning?: string | null;
   error?: string;
-  jobs?: Array<{ id?: string; status?: string }>;
+  jobs?: PrintJobSummary[];
 }
+
+/** Último job de teste enfileirado, para acompanhar o status na fila. */
+interface TestJobSnapshot {
+  id: string;
+  status: string;
+  error_message: string | null;
+}
+
+/** Passos exibidos no guia visual de instalação do agente Windows. */
+const PRINT_SETUP_STEPS: Array<{ step: string; title: string; detail: string }> = [
+  {
+    step: "1",
+    title: "Baixar o agente",
+    detail: "Instale no PC da loja ligado à impressora (Windows 10/11).",
+  },
+  {
+    step: "2",
+    title: "Copiar o token",
+    detail: "Clique em Copiar token e cole no instalador do agente.",
+  },
+  {
+    step: "3",
+    title: "Configurar a impressora",
+    detail: "Escolha USB (nome no Windows) ou Rede (IP + porta) e salve.",
+  },
+];
 
 interface AgentTokenData {
   token: string | null;
@@ -136,6 +172,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
   const [isGeneratingToken, setIsGeneratingToken] = useState(false);
   const [isRevokingToken, setIsRevokingToken] = useState(false);
   const [tokenCopied, setTokenCopied] = useState(false);
+  const [testJob, setTestJob] = useState<TestJobSnapshot | null>(null);
 
   const clearFeedback = useCallback(() => {
     setError(null);
@@ -191,6 +228,62 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
       active = false;
     };
   }, [loadSettings]);
+
+  // Acompanha o job de teste (pending → printed/error) para confirmar na tela
+  // que o agente local realmente enviou o cupom à térmica.
+  useEffect(() => {
+    if (!testJob || testJob.status !== "pending" || !establishmentId) return;
+    let active = true;
+    let attempts = 0;
+    let timer: number | null = null;
+    const jobId = testJob.id;
+
+    const poll = async (): Promise<void> => {
+      attempts += 1;
+      try {
+        const params = new URLSearchParams({
+          establishment_id: establishmentId,
+          limit: "5",
+        });
+        const res = await fetch(`/api/print/jobs?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            jobs?: PrintJobSummary[];
+          };
+          const job = (data.jobs ?? []).find((item) => item.id === jobId);
+          if (
+            active &&
+            job &&
+            typeof job.status === "string" &&
+            job.status !== "pending"
+          ) {
+            setTestJob({
+              id: jobId,
+              status: job.status,
+              error_message:
+                typeof job.error_message === "string" && job.error_message
+                  ? job.error_message
+                  : null,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Acompanhamento apenas informativo: ignora falhas de rede.
+      }
+      if (active && attempts < 12) {
+        timer = window.setTimeout(() => void poll(), 2500);
+      }
+    };
+
+    void poll();
+    return () => {
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [establishmentId, testJob]);
 
   const fieldsDisabled = isLoading || migrationPending;
 
@@ -301,6 +394,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     }
     setIsTesting(true);
     clearFeedback();
+    setTestJob(null);
     try {
       const res = await fetch("/api/print/jobs", {
         method: "POST",
@@ -317,8 +411,18 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
       }
       const queued =
         typeof data.queued === "number" && data.queued > 0 ? data.queued : 0;
-      const jobId = data.jobs?.[0]?.id?.slice(0, 8);
+      const firstJob = data.jobs?.[0];
+      const jobId = firstJob?.id?.slice(0, 8);
       if (queued > 0) {
+        setTestJob(
+          firstJob?.id
+            ? {
+                id: firstJob.id,
+                status: firstJob.status ?? "pending",
+                error_message: firstJob.error_message ?? null,
+              }
+            : null
+        );
         setFeedback(
           `Teste ESC/POS enfileirado${jobId ? ` (job #${jobId})` : ""}. O agente local vai enviar o cupom à impressora.`
         );
@@ -444,6 +548,8 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
     ? testDownloadEndpoint(establishmentId, activeTestKey)
     : null;
 
+  const downloadUrl = printAgentDownloadUrl();
+
   return (
     <section
       aria-labelledby="print-settings-title"
@@ -460,12 +566,13 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
         </span>
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-        Configure a bobina e as impressoras/setores para o agente de impressão
-        (iPepper Print Agent para Windows) consumir a fila{" "}
-        <code>print_jobs</code> pelo servidor e enviar comandos ESC/POS direto à
-        térmica, sem terminal nem arquivo <code>.env.local</code> no PC da
-        loja. Se nenhum setor ESC/POS estiver ativo, os cupons continuam saindo
-        pelo navegador (<code>window.print()</code>).
+        O <strong>iPepper Impressão</strong> (agente para Windows) consulta a
+        fila <code>print_jobs</code> do servidor e envia comandos ESC/POS direto
+        à térmica — por <strong>rede</strong> (IP + porta) ou{" "}
+        <strong>USB</strong> (nome da impressora no Windows) —, sem terminal nem
+        arquivo <code>.env.local</code> no PC da loja. Se nenhum setor ESC/POS
+        estiver ativo, os cupons continuam saindo pelo navegador (
+        <code>window.print()</code>).
       </p>
 
       {migrationPending && (
@@ -532,8 +639,10 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               Impressoras / setores
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Ative o setor e informe o destino: IP + porta (rede), dispositivo
-              USB ou navegador (fallback). Os setores padrão são Balcão/Caixa e
+              Ative o setor e escolha o modo: <strong>USB</strong> usa o nome da
+              impressora instalada no Windows, <strong>Rede</strong> usa IP +
+              porta e <strong>Navegador</strong> é o fallback por{" "}
+              <code>window.print()</code>. Os setores padrão são Balcão/Caixa e
               Cozinha.
             </p>
           </div>
@@ -620,7 +729,10 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
         </div>
       </div>
 
-      <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div
+        id="print-agent"
+        className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4"
+      >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-600">
@@ -649,6 +761,27 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
           )}
         </div>
 
+        <ol className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {PRINT_SETUP_STEPS.map((item) => (
+            <li
+              key={item.step}
+              className="rounded-xl border border-slate-200 bg-white p-3"
+            >
+              <div className="flex items-center gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-500 text-[11px] font-bold text-white">
+                  {item.step}
+                </span>
+                <p className="text-xs font-semibold text-slate-800">
+                  {item.title}
+                </p>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                {item.detail}
+              </p>
+            </li>
+          ))}
+        </ol>
+
         {(agentToken.migration_pending || agentToken.warning) && (
           <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800">
             {agentToken.warning ??
@@ -663,7 +796,7 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
           >
             Token do agente
           </label>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-col gap-2">
             <input
               id="print-agent-token"
               type="text"
@@ -673,9 +806,17 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               value={agentToken.token ?? ""}
               placeholder="Nenhum token gerado. Clique em “Gerar token”."
               onFocus={(event) => event.currentTarget.select()}
-              className={`${inputClass} flex-1 font-mono text-xs`}
+              className={`${inputClass} font-mono text-xs`}
             />
             <div className="flex flex-wrap gap-2">
+              <a
+                href={downloadUrl}
+                download={PRINT_AGENT_INSTALLER_FILE_NAME}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm shadow-violet-500/25 transition hover:bg-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-400"
+              >
+                <span aria-hidden="true">⬇️</span>
+                Baixar agente para Windows (.exe)
+              </a>
               <button
                 type="button"
                 onClick={() => void handleCopyAgentToken()}
@@ -716,14 +857,21 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
               </button>
             </div>
           </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+            Na primeira instalação, se o Windows exibir o alerta azul do
+            SmartScreen (“O Windows protegeu seu PC”), clique em{" "}
+            <strong>Mais informações</strong> →{" "}
+            <strong>Executar assim mesmo</strong>. O arquivo é o{" "}
+            <code>{PRINT_AGENT_INSTALLER_FILE_NAME}</code> (~15 MB).
+          </p>
           <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
               Como instalar (passo a passo)
             </p>
             <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
               <li>
-                <strong>Baixe e instale</strong> o arquivo{" "}
-                <code>iPepperPrintAgentSetup.exe</code> no PC da loja e só
+                <strong>Baixe e instale</strong> o agente no PC da loja pelo botão{" "}
+                <strong>Baixar agente para Windows (.exe)</strong> acima e só
                 avance clicando em “Avançar / Instalar / Concluir”.
               </li>
               <li>
@@ -826,12 +974,38 @@ export function PrintSettingsCard({ establishmentId }: PrintSettingsCardProps) {
           )}
         </div>
       </div>
+      {testJob && (
+        <p
+          className={`mt-2 text-xs font-medium ${
+            testJob.status === "printed"
+              ? "text-green-600"
+              : testJob.status === "error"
+                ? "text-red-600"
+                : "text-slate-500"
+          }`}
+        >
+          {testJob.status === "printed" ? (
+            <>✅ Teste #{testJob.id.slice(0, 8)} impresso pelo agente local.</>
+          ) : testJob.status === "error" ? (
+            <>
+              ⚠️ O agente não conseguiu imprimir o teste #
+              {testJob.id.slice(0, 8)}:{" "}
+              {testJob.error_message ?? "erro não informado pelo agente."}
+            </>
+          ) : (
+            <>
+              ⏳ Teste #{testJob.id.slice(0, 8)} na fila, aguardando o agente
+              local…
+            </>
+          )}
+        </p>
+      )}
       <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-        O teste enfileira um <code>print_job</code> de tipo <code>test</code> e o
-        download do <code>.bin</code> usa a configuração já salva. O agente
-        local deve ler os jobs <code>pending</code> da fila, enviar o{" "}
-        <code>payload_base64</code> via TCP (porta do setor) ou dispositivo USB
-        e atualizar o status para <code>printed</code>/<code>error</code>.
+        O teste enfileira um <code>print_job</code> de tipo <code>test</code> no
+        setor escolhido e o download do <code>.bin</code> usa a configuração já
+        salva. O agente local lê os jobs <code>pending</code> da fila, envia o{" "}
+        <code>payload_base64</code> via TCP (rede) ou pelo spooler do Windows
+        (USB) e atualiza o status para <code>printed</code>/<code>error</code>.
       </p>
     </section>
   );
@@ -946,69 +1120,85 @@ function PrintStationEditor({
         </div>
 
         {station.mode === "browser" ? (
-          <p className="text-xs leading-relaxed text-slate-500 sm:col-span-2 lg:col-span-12">
+          <p className="text-xs leading-relaxed text-slate-500 sm:col-span-2 lg:col-span-4">
             Este setor não gera <code>print_job</code> ESC/POS: a impressão usa
             o cupom HTML e o <code>window.print()</code> do navegador.
           </p>
-        ) : (
+        ) : station.mode === "escpos_tcp" ? (
           <>
-            <div
-              className={
-                station.mode === "escpos_tcp" ? "lg:col-span-3" : "lg:col-span-4"
-              }
-            >
+            <div className="lg:col-span-3">
               <label
                 htmlFor={hostId}
                 className="mb-1 block text-xs font-medium text-slate-600"
               >
-                {station.mode === "escpos_tcp"
-                  ? "IP / host da impressora"
-                  : "Impressora USB/local"}
+                IP / host da impressora
               </label>
               <input
                 id={hostId}
                 type="text"
                 value={station.host}
                 disabled={disabled}
-                placeholder={
-                  station.mode === "escpos_tcp"
-                    ? "192.168.0.100"
-                    : "Nome da impressora no Windows (ou /dev/usb/lp0)"
-                }
+                placeholder="192.168.0.100"
                 onChange={(event) => onChange({ host: event.target.value })}
                 className={inputClass}
               />
             </div>
-            {station.mode === "escpos_tcp" && (
-              <div className="lg:col-span-1">
-                <label
-                  htmlFor={portId}
-                  className="mb-1 block text-xs font-medium text-slate-600"
-                >
-                  Porta
-                </label>
-                <input
-                  id={portId}
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={station.port}
-                  disabled={disabled}
-                  onFocus={(event) => event.currentTarget.select()}
-                  onChange={(event) => {
-                    const parsed = Number(event.target.value);
-                    onChange({ port: Number.isFinite(parsed) ? parsed : 0 });
-                  }}
-                  className={inputClass}
-                />
-              </div>
-            )}
+            <div className="lg:col-span-1">
+              <label
+                htmlFor={portId}
+                className="mb-1 block text-xs font-medium text-slate-600"
+              >
+                Porta
+              </label>
+              <input
+                id={portId}
+                type="number"
+                min={1}
+                max={65535}
+                value={station.port}
+                disabled={disabled}
+                onFocus={(event) => event.currentTarget.select()}
+                onChange={(event) => {
+                  const parsed = Number(event.target.value);
+                  onChange({ port: Number.isFinite(parsed) ? parsed : 0 });
+                }}
+                className={inputClass}
+              />
+            </div>
           </>
+        ) : (
+          <div className="lg:col-span-4">
+            <label
+              htmlFor={hostId}
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Nome da impressora no Windows
+            </label>
+            <input
+              id={hostId}
+              type="text"
+              value={station.host}
+              disabled={disabled}
+              placeholder="EPSON TM-T20 Receipt"
+              onChange={(event) => onChange({ host: event.target.value })}
+              className={inputClass}
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+              Copie o nome <strong>exato</strong> que aparece em{" "}
+              <strong>Configurações → Impressoras e scanners</strong> do Windows
+              — pode conter espaços. A impressora precisa estar instalada no
+              mesmo PC do agente.
+            </p>
+          </div>
         )}
       </div>
 
       <p className="mt-2 text-[11px] text-slate-500">
-        Destino: {printStationTargetLabel(station)}
+        Destino:{" "}
+        <span className="font-medium text-slate-600">
+          {PRINT_MODE_LABELS[station.mode]}
+        </span>{" "}
+        · {printStationTargetLabel(station)}
       </p>
     </div>
   );

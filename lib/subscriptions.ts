@@ -262,11 +262,15 @@ export const SUBSCRIPTION_STATUS_LABELS: Record<SubscriptionStatus, string> = {
  *
  * `assinatura` é onde o bloqueio manda o usuário; `configuracoes` fica aberta
  * para que ele consiga revisar/atualizar os dados da loja (e o próprio
- * cadastro) mesmo sem plano — decisão de produto da Etapa 2.
+ * cadastro) mesmo sem plano — decisão de produto da Etapa 2. `perfil` segue a
+ * mesma lógica: é o "próprio cadastro" (nome, senha, sair), então não pode
+ * ficar atrás do paywall — caso contrário o card do usuário na sidebar
+ * redirecionaria de volta para a assinatura.
  */
 export const PAYWALL_BYPASS_PREFIXES = [
   "/painel/assinatura",
   "/painel/configuracoes",
+  "/painel/perfil",
 ] as const;
 
 /**

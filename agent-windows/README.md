@@ -103,11 +103,31 @@ Ou, usando o build (detecta o ISCC.exe do Inno Setup 6 automaticamente):
 node agent-windows\build.cjs --skip-exe --installer
 ```
 
+### Botão de download no painel
+
+O botão **Baixar agente para Windows (.exe)** (em **Configurações → Impressão &
+Agente Local**, ao lado de **Copiar token**) resolve a URL por
+`printAgentDownloadUrl()` de [`lib/printSettings.ts`](../lib/printSettings.ts):
+
+1. `NEXT_PUBLIC_PRINT_AGENT_DOWNLOAD_URL`, quando definida — use para apontar
+   para um link externo (Supabase Storage, CDN, release) e manter o `.exe`
+   (~15 MB) fora do repositório/deploy;
+2. senão `/downloads/iPepperPrintAgentSetup.exe`, cópia estática gerada por
+   [`scripts/sync-print-agent-installer.mjs`](../scripts/sync-print-agent-installer.mjs)
+   a partir de `agent-windows/dist/` no `postinstall`/`prebuild`.
+
+`agent-windows/dist/` e `public/downloads/` ficam fora do Git. Em ambientes que
+não geram o instalador (ex.: Vercel), defina
+`NEXT_PUBLIC_PRINT_AGENT_DOWNLOAD_URL`; caso contrário o botão aponta para um
+arquivo inexistente e responde 404.
+
 ## Instalação na loja
 
-1. No painel, abra **Configurações → Impressão & Agente Local**, configure a
-   bobina e as estações (IP:porta para rede ou nome da impressora local) e
-   gere/copie o **token do agente** (`ipra_...`).
+1. No painel, abra **Configurações → Impressão & Agente Local**. O bloco
+   **Agente de impressão (Windows)** mostra os 3 passos e o botão
+   **Baixar agente para Windows (.exe)** ao lado de **Copiar token**. Gere/copie
+   o **token do agente** (`ipra_...`) e configure a bobina e as estações (modo
+   **Rede** = IP + porta, ou modo **USB** = nome da impressora no Windows).
 2. Execute `iPepperPrintAgentSetup.exe` no PC da loja (não precisa de admin;
    instala em `%LOCALAPPDATA%\Programs\iPepperPrintAgent`).
 3. Na página **Token do Agente** do instalador, cole o token copiado do painel
@@ -193,8 +213,10 @@ A configuração vem do servidor (cada job traz `mode`, `printer_host`,
   (porta padrão `9100`). Ex.: `192.168.0.50`.
 - `escpos_usb` — no Windows envia RAW ao spooler (`winspool.drv` /
   `WritePrinter`) usando o nome da fila de impressão exatamente como aparece
-  em **Impressoras e scanners** (a validação atual do painel exige nome sem
-  espaços; se necessário renomeie a fila no Windows).
+  em **Impressoras e scanners** (pode conter espaços e acentos, ex.:
+  `EPSON TM-T20 Receipt`). No painel esse campo é o **Nome da impressora no
+  Windows**; a regra de "sem espaços" vale só para o modo rede. Em Linux o
+  mesmo campo aceita o dispositivo (ex.: `/dev/usb/lp0`).
 - `browser` — não gera job no agente; o cupom é impresso pelo navegador.
 
 ## Linha de comando

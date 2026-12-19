@@ -8,8 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "print-agent:build": "node agent-windows/build.cjs",
-    "postinstall": "node scripts/sync-pdfjs-worker.mjs",
-    "prebuild": "node scripts/sync-pdfjs-worker.mjs"
+    "postinstall": "node scripts/sync-pdfjs-worker.mjs && node scripts/sync-print-agent-installer.mjs",
+    "prebuild": "node scripts/sync-pdfjs-worker.mjs && node scripts/sync-print-agent-installer.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.0.0",

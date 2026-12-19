@@ -96,9 +96,53 @@ estabelecimento.
 Passo a passo de configuração do webhook (Sandbox e Produção):
 [`docs/asaas-webhook.md`](docs/asaas-webhook.md).
 
+## Configurações do estabelecimento (`/painel/configuracoes/*`)
+
+O antigo `/painel/configuracoes` monolítico foi dividido em uma página por
+seção, agrupadas em **Configurações** na sidebar (`app/painel/configuracoes/`):
+
+| Rota | Seção | Endpoint de gravação |
+| --- | --- | --- |
+| `/painel/configuracoes/loja` | Dados da Loja (nome, descrição, link) + Identidade visual (logo/banner) | `PUT /api/establishment` + Supabase Storage |
+| `/painel/configuracoes/horario` | Horário de funcionamento (7 dias) | `PUT /api/establishment` (`opening_hours`) |
+| `/painel/configuracoes/entrega` | Entrega e Frete + Pedido mínimo + endereço/origem do frete | `PUT /api/establishment` (+ `GET /api/geocode`) |
+| `/painel/configuracoes/pagamentos` | Pix Direto, Vale-Refeição e Cartão na entrega | `PUT /api/establishment` |
+| `/painel/configuracoes/salao` | Modo garçom (PIN) e atalho para Mesas | `/api/establishment/waiter-pin` |
+| `/painel/configuracoes/impressao` | Impressão térmica e agente local | `/api/print/*` |
+| `/painel/integracoes` | Sistema de entregas (webhook) e Open Delivery | próprio card |
+
+- A raiz `/painel/configuracoes` **redireciona** para
+  `/painel/configuracoes/loja` (preservando a query string), então favoritos,
+  e-mails e deep-links antigos continuam funcionando;
+- O prefixo `/painel/configuracoes` segue liberado pelo paywall
+  (`PAYWALL_BYPASS_PREFIXES` em [`lib/subscriptions.ts`](lib/subscriptions.ts));
+- Componentes compartilhados em `app/painel/configuracoes/components/`:
+  `SettingsPageHeader`, `SettingsCard`, `SettingsSwitchRow`,
+  `SettingsSaveBar` (barra sticky com o botão de salvar), `SettingsToast`,
+  `useEstablishmentSettings` (leitura de `establishments`) e
+  `useUnsavedChangesGuard` (aviso de alterações não salvas ao sair).
+
+## Perfil do usuário (`/painel/perfil`)
+
+Tela **Meu perfil** (`app/painel/perfil/`), aberta pelo card do usuário no
+rodapé da sidebar (avatar + nome, logo acima de "Sair" — o botão "Sair"
+continua independente e não navega para a rota). No modo recolhido (`w-20`) o
+avatar é o link, com `title`/`aria-label`.
+
+| Item | Detalhe |
+| --- | --- |
+| Rota | `/painel/perfil` (`PROFILE_NAV_ITEM` em `app/painel/components/panelNav.tsx`; `resolvePanelPage` mapeia para a página `"perfil"`) |
+| Leitura | `GET /api/profile` — perfil do usuário da sessão (`profiles` com fallback para `user_metadata`) |
+| Nome | `PATCH /api/profile` (`{ name }`) — grava `profiles.name` e sincroniza `user_metadata.name` |
+| Senha | `supabase.auth.updateUser({ password })` no próprio navegador (mesmo fluxo de `/nova-senha`) |
+| Link de redefinição | `supabase.auth.resetPasswordForEmail` com `redirectTo=/nova-senha` |
+| Sair | mesmo `LogoutButton` do painel |
+| Paywall | `/painel/perfil` está em `PAYWALL_BYPASS_PREFIXES` (é dado do próprio cadastro, como `/painel/configuracoes`) |
+| Modo garçom | rota bloqueada (só `/painel/mesas` e `/painel/garcom`); o card do usuário não vira link |
+
 ## Pix Direto no checkout (sem gateway)
 
-- Cada loja cadastra a **própria chave Pix** em `/painel/configuracoes` →
+- Cada loja cadastra a **própria chave Pix** em `/painel/configuracoes/pagamentos` →
   **Pix Direto** (`establishments.pix_enabled`, `pix_key_type`, `pix_key`,
   `pix_merchant_name`, `pix_merchant_city` — migração
   `20261130000001_add_pix_direct_to_establishments.sql`). Não existe subconta,
@@ -171,8 +215,8 @@ no Asaas (`/api/billing/*` e `POST /api/asaas/webhook`).
 - `establishments.min_order_value` (migração
   `20261111000003_add_min_order_value_to_establishments.sql`) define o pedido
   mínimo da loja, comparado com o **subtotal dos itens** (sem a taxa de entrega).
-  O valor é editado em `/painel/configuracoes` (seção "Pedido mínimo", `0,00` =
-  sem mínimo) e usado em três pontos:
+  O valor é editado em `/painel/configuracoes/entrega` (seção "Pedido mínimo",
+  `0,00` = sem mínimo) e usado em três pontos:
   - vitrine e barra da sacola: texto discreto `Pedido mínimo: R$ 25,00`;
   - [`CartDrawer`](app/components/CartDrawer.tsx) e
     [`CheckoutForm`](app/components/CheckoutForm.tsx): a mensagem
@@ -217,8 +261,8 @@ no Asaas (`/api/billing/*` e `POST /api/asaas/webhook`).
   cobrar **presencialmente na entrega** (maquininha): `Alelo`,
   `Sodexo / Pluxee`, `Ticket`, `VR Benefícios`, `Ben Visa Vale`, `Greencard`,
   `Verocard` e bandeiras customizadas. O cadastro fica em
-  `/painel/configuracoes` (seção "Vale-Refeição / Alimentação (Pagamento na
-  entrega)") e é salvo por `PUT /api/establishment` com fallback seguro quando a
+  `/painel/configuracoes/pagamentos` (seção "Vale-Refeição / Alimentação (Pagamento
+  na entrega)") e é salvo por `PUT /api/establishment` com fallback seguro quando a
   coluna ainda não existe (resposta com `warning`, sem derrubar o restante);
 - `/api/menu` devolve a lista normalizada em
   `StorefrontInfo.accepted_meal_vouchers`; o checkout
@@ -246,8 +290,8 @@ no Asaas (`/api/billing/*` e `POST /api/asaas/webhook`).
   `Mastercard`, `Elo`, `American Express`, `Hipercard`, `Diners Club`, `JCB`,
   `UnionPay` e bandeiras customizadas — constantes em
   [`lib/cardBrands.ts`](lib/cardBrands.ts)). O cadastro fica em
-  `/painel/configuracoes` (seção "Cartão de Crédito / Débito (Pagamento na
-  entrega)") e é salvo por `PUT /api/establishment`, que também responde com
+  `/painel/configuracoes/pagamentos` (seção "Cartão de Crédito / Débito (Pagamento
+  na entrega)") e é salvo por `PUT /api/establishment`, que também responde com
   `warning` quando a coluna ainda não existe na base;
 - `/api/menu` devolve as listas normalizadas em
   `StorefrontInfo.accepted_credit_brands` / `accepted_debit_brands`; o checkout
@@ -368,7 +412,7 @@ Admin**:
   apenas nessa coluna (as demais colunas seguem exclusivas das rotas de API);
 - A coluna `establishments.direct_whatsapp_checkout` (migração
   `20261110000017_add_direct_whatsapp_checkout.sql`) guarda a preferência da
-  loja, mas **não é exibida no painel do lojista** (`/painel/configuracoes`).
+  loja, mas **não é exibida no painel do lojista** (`/painel/configuracoes/*`).
   Ela continua sendo lida/gravada pela API e honorada pela sacola/checkout; sem
   a liberação acima, `PUT /api/establishment` recusa
   `direct_whatsapp_checkout: true` com 403;
@@ -379,7 +423,7 @@ Admin**:
 
 ## Identidade visual (logo e banner)
 
-O upload das imagens do estabelecimento em `/painel/configuracoes` otimiza o
+O upload das imagens do estabelecimento em `/painel/configuracoes/loja` otimiza o
 arquivo **no navegador** (Canvas API, ver
 [`lib/image-resize.ts`](lib/image-resize.ts)) antes de enviar para o bucket
 `products` do Supabase Storage:
@@ -526,7 +570,7 @@ O painel é dividido em dois mundos com fronteiras explícitas. A regra é simpl
 | Conexão do WhatsApp (Evolution) e QR Code | Conecta/desconecta qualquer loja em `/painel/admin/ia` (`POST /api/whatsapp-ia`) | Conecta e desconecta o **próprio** número em `/painel/whatsapp-ia`: **Conectar WhatsApp** (gera o QR Code na tela) e **Desconectar WhatsApp** (encerra a sessão para conectar outro número) |
 | Nome do atendente, IA ligada/desligada e observações da loja | Edita por loja em `/painel/admin/ia` → **Configurar IA** (`PUT /api/whatsapp-ia`) | Não vê nenhum campo de configuração |
 | Histórico de conversas do WhatsApp | Não existe em nenhuma tela | Não existe: o sistema **não persiste mensagens** e a IA atende sozinha no número conectado |
-| Nome, horário, entrega, pedido mínimo, vale-refeição, cardápio, imagens | — | Edita em `/painel/configuracoes`, `/painel/produtos` |
+| Nome, horário, entrega, pedido mínimo, vale-refeição, cardápio, imagens | — | Edita em `/painel/configuracoes/*`, `/painel/produtos` |
 
 Endpoints e suas permissões:
 
@@ -766,8 +810,9 @@ O checkout (e a sacola) pergunta **como o cliente quer receber** o pedido:
 ## Webhook de pedidos para o parceiro de entrega
 
 Integração de **saída**: o estabelecimento cadastra uma URL em
-`/painel/configuracoes` → **Webhook de Entregas / Parceiros** e o iPepper passa a
-enviar o pedido completo em JSON para o sistema do parceiro logístico.
+`/painel/integracoes` → **Sistema de entregas** (Webhook de Entregas /
+Parceiros) e o iPepper passa a enviar o pedido completo em JSON para o sistema
+do parceiro logístico.
 
 - **Só pedidos de entrega** são enviados — retirada no balcão é sempre ignorada
   (`orderDeliveryType` em [`lib/orderStatus.ts`](lib/orderStatus.ts)), e cada

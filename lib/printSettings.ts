@@ -8,8 +8,9 @@
  *
  * Modos suportados:
  *  - `escpos_tcp`  → impressora de rede (IP/host + porta, padrão 9100);
- *  - `escpos_usb`  → impressora USB/local (nome no Windows ou dispositivo
- *    ex.: `/dev/usb/lp0` em Linux);
+ *  - `escpos_usb`  → impressora USB/local: no Windows é o **nome exato da fila**
+ *    em *Configurações > Impressoras e scanners* (pode ter espaços e acentos,
+ *    ex.: `EPSON TM-T20II`); em Linux, o dispositivo (ex.: `/dev/usb/lp0`);
  *  - `browser`     → fallback pelo navegador (`window.print()`), sem job.
  */
 
@@ -24,7 +25,7 @@ export type PrintMode = (typeof PRINT_MODES)[number];
 /** Rótulos dos modos para o painel e para os payloads de teste. */
 export const PRINT_MODE_LABELS: Record<PrintMode, string> = {
   escpos_tcp: "Rede (ESC/POS TCP)",
-  escpos_usb: "USB / dispositivo local",
+  escpos_usb: "USB (impressora do Windows)",
   browser: "Navegador (fallback)",
 };
 
@@ -34,6 +35,27 @@ export type PrintFixedStationKey = (typeof PRINT_FIXED_STATION_KEYS)[number];
 
 /** Padrão de porta das impressoras térmicas de rede (RAW/JetDirect). */
 export const DEFAULT_PRINTER_PORT = 9100;
+
+/** Nome do instalador do agente Windows publicado em `public/downloads/`. */
+export const PRINT_AGENT_INSTALLER_FILE_NAME = "iPepperPrintAgentSetup.exe";
+
+/** Caminho público padrão do instalador (servido pela própria aplicação). */
+export const PRINT_AGENT_INSTALLER_PUBLIC_PATH = `/downloads/${PRINT_AGENT_INSTALLER_FILE_NAME}`;
+
+/**
+ * URL do instalador do agente Windows usada pelo botão de download do painel.
+ *
+ * Prioridade:
+ * 1. `NEXT_PUBLIC_PRINT_AGENT_DOWNLOAD_URL` — link externo (Supabase Storage,
+ *    CDN, release no GitHub etc.), útil quando o `.exe` (~15 MB) não deve ir
+ *    para o repositório/deploy;
+ * 2. arquivo estático `public/downloads/iPepperPrintAgentSetup.exe`, servido
+ *    pelo próprio domínio da aplicação (fallback padrão).
+ */
+export function printAgentDownloadUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_PRINT_AGENT_DOWNLOAD_URL?.trim();
+  return configured || PRINT_AGENT_INSTALLER_PUBLIC_PATH;
+}
 
 /** Limite de setores por estabelecimento (evita payload/UI absurdos). */
 export const MAX_PRINT_STATIONS = 8;
@@ -50,7 +72,11 @@ export interface PrintStation {
   /** Estação ativa: só ela recebe jobs automáticos/manuais. */
   enabled: boolean;
   mode: PrintMode;
-  /** IP/host (`escpos_tcp`) ou dispositivo (`escpos_usb`). Vazio em `browser`. */
+  /**
+   * IP/host (`escpos_tcp`) ou destino local (`escpos_usb`: nome exato da fila no
+   * Windows, que pode conter espaços, ou dispositivo em Linux). Vazio em
+   * `browser`.
+   */
   host: string;
   /** Porta TCP (`escpos_tcp`); mantida no padrão 9100 para as demais. */
   port: number;
@@ -287,15 +313,18 @@ export function validatePrintSettings(settings: PrintSettings): string | null {
     }
     if (station.mode === "browser") continue;
 
-    if (!station.host.trim()) {
+    const host = station.host.trim();
+    if (!host) {
       return station.mode === "escpos_tcp"
         ? `Informe o IP/host da impressora do setor "${station.label}".`
-        : `Informe o nome/dispositivo da impressora local do setor "${station.label}" (ex.: nome no Windows ou /dev/usb/lp0).`;
+        : `Informe o nome da impressora do setor "${station.label}" (no Windows, o nome exato exibido em Impressoras e scanners).`;
     }
-    if (/\s/.test(station.host.trim())) {
-      return `O endereço do setor "${station.label}" não pode conter espaços.`;
-    }
+
     if (station.mode === "escpos_tcp") {
+      // IP/host de rede: um hostname/IP nunca contém espaços.
+      if (/\s/.test(host)) {
+        return `O IP/host do setor "${station.label}" não pode conter espaços.`;
+      }
       if (
         !Number.isInteger(station.port) ||
         station.port < 1 ||
@@ -303,6 +332,18 @@ export function validatePrintSettings(settings: PrintSettings): string | null {
       ) {
         return `A porta do setor "${station.label}" deve estar entre 1 e 65535.`;
       }
+      continue;
+    }
+
+    // `escpos_usb`: no Windows o destino é o nome da fila de impressão, que
+    // normalmente TEM espaços (ex.: "EPSON TM-T20II") — por isso a regra de
+    // "sem espaços" vale só para rede. O que não faz sentido aqui é um
+    // endereço de rede digitado por engano ao trocar o modo do setor.
+    if (
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+      /^https?:\/\//i.test(host)
+    ) {
+      return `O setor "${station.label}" está no modo USB, mas o valor informado parece um endereço de rede. Use o modo Rede (ESC/POS TCP) ou informe o nome da impressora no Windows.`;
     }
   }
 

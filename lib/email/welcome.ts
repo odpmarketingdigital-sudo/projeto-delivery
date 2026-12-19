@@ -95,7 +95,7 @@ export function buildWelcomeEmailProps(
     trialDays: input.trialDays ?? TRIAL_DAYS,
     trialEndsAtLabel: formatTrialEndsAtLabel(input.trialEndsAt),
     productsUrl: `${appUrl}/painel/produtos`,
-    settingsUrl: `${appUrl}/painel/configuracoes`,
+    settingsUrl: `${appUrl}/painel/configuracoes/loja`,
     subscriptionUrl: `${appUrl}/painel/assinatura`,
     supportEmail: getEmailReplyTo(),
     appUrl,
