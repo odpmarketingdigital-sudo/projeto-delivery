@@ -82,6 +82,13 @@ export interface SendWhatsappTextResult {
   payload?: string;
   /** Corpo bruto da resposta da Evolution (o detalhe real do `400`). */
   responseBody?: string | null;
+  /**
+   * `key.id` da mensagem criada pela Evolution (v2 devolve `{ key: { id } }`).
+   *
+   * Usado pelo webhook para reconhecer o eco `messages.upsert` com
+   * `key.fromMe = true` da própria resposta da IA e não pausá-la por engano.
+   */
+  messageId?: string | null;
 }
 
 /** Resultado da desconexão (logout) do número. */
@@ -542,11 +549,12 @@ export async function sendWhatsappText({
 
   if (!result.ok) {
     // O payload e a resposta exata já saem em `[evolution:debug]`; aqui fica o
-    // resumo com a instância e o número usado (ajuda a cruzar com o pedido).
+    // resumo com a instância, o número usado e o corpo do erro devolvido pela
+    // Evolution (ajuda a cruzar com o pedido).
     console.warn(
       `[evolution] sendText recusado (instância ${instanceName}, número ${number}, HTTP ${result.status}): ${
         result.error ?? "erro desconhecido"
-      }`
+      }${result.raw ? ` | resposta: ${truncateForLog(result.raw)}` : ""}`
     );
 
     return {
@@ -558,7 +566,13 @@ export async function sendWhatsappText({
     };
   }
 
-  return { ok: true, status: result.status, payload };
+  // `key.id` da mensagem enviada: o webhook recebe o eco `messages.upsert`
+  // (`fromMe: true`) dessa mesma mensagem e precisa reconhecê-lo.
+  const dataRecord = asRecord(result.data);
+  const messageId =
+    readString(asRecord(dataRecord?.key), "id") ?? readString(dataRecord, "id");
+
+  return { ok: true, status: result.status, payload, messageId };
 }
 
 /** Consulta o estado de conexão do número. */

@@ -8,8 +8,11 @@
  *
  * Regras (ver `lib/whatsappAssistant.ts`):
  *  - grupos, listas de transmissão, status e canais são ignorados;
- *  - `key.fromMe = true` (loja respondeu pelo app) → PAUSA a IA por 30 min para
- *    aquele telefone (`lib/whatsapp/conversationMemory.ts`);
+ *  - `key.fromMe = true` NUNCA gera resposta (evita loop infinito). A Evolution
+ *    entrega esse evento também para as mensagens enviadas pela própria API:
+ *    o eco das respostas da IA é ignorado (`from_me_echo`, sem pausar nada) e
+ *    apenas uma mensagem digitada pela loja no app pausa a IA por 30 min
+ *    (`human_takeover`, `lib/whatsapp/conversationMemory.ts`);
  *  - sem `ai_enabled` ou com a IA pausada, nenhuma resposta é enviada;
  *  - com a IA ativa: contexto recente + cardápio + dados da loja →
  *    `lib/ai/whatsappAgent` → resposta enviada pelo WhatsApp.
@@ -51,7 +54,9 @@ import { createAdminClient } from "@/lib/supabase/server";
 import {
   conversationTurns,
   isAiPausedForPhone,
+  isAssistantReplyEcho,
   pauseAiForPhone,
+  rememberAssistantReply,
   rememberConversationTurn,
 } from "@/lib/whatsapp/conversationMemory";
 import { normalizeCustomerPhone } from "@/lib/whatsappAssistant";
@@ -69,6 +74,9 @@ import {
 
 /** Tamanho máximo de um turno guardado na memória (mesmo limite do envio). */
 const MAX_TURN_LENGTH = 4000;
+
+/** Limite do texto impresso no log (mantém os logs objetivos e curtos). */
+const MAX_LOG_TEXT_LENGTH = 300;
 
 /** Colunas da loja usadas no prompt do atendente (parte estável). */
 const ESTABLISHMENT_BASE_COLUMNS = [
@@ -121,6 +129,8 @@ interface EstablishmentRow extends WhatsappAgentStore {
 /** Chave da mensagem no payload da Evolution. */
 interface EvolutionMessageKey {
   remoteJid?: string | null;
+  /** Alternativa ao `@lid` (Evolution API v2.4 / Baileys 7). */
+  remoteJidAlt?: string | null;
   fromMe?: boolean | null;
   id?: string | null;
   participant?: string | null;
@@ -164,6 +174,41 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** Corta o texto para o log (quebras de linha viram espaço). */
+function truncateLogText(value: string): string {
+  const single = value.replace(/\s+/g, " ").trim();
+  return single.length <= MAX_LOG_TEXT_LENGTH
+    ? single
+    : `${single.slice(0, MAX_LOG_TEXT_LENGTH)}… (${single.length} caracteres)`;
+}
+
+/**
+ * O evento é `messages.upsert`?
+ *
+ * A v2 entrega `event: "messages.upsert"`; instalações v1/webhooks antigos
+ * usam `MESSAGES_UPSERT`. Os dois formatos são aceitos (caixa ignorada).
+ */
+function isMessagesUpsertEvent(event: string): boolean {
+  // `messages.upsert` (v2) e `MESSAGES_UPSERT` (v1/webhooks antigos) viram a
+  // mesma string depois de minúsculas + `_` → `.`.
+  const normalized = event.trim().toLowerCase().replace(/_/g, ".");
+  return normalized === "messages.upsert";
+}
+
+/**
+ * JID do remetente.
+ *
+ * Na v2.4 (Baileys 7) contatos migrados para LID podem chegar com
+ * `key.remoteJid = "<id>@lid"` e o número real em `key.remoteJidAlt`
+ * (`...@s.whatsapp.net`): nesse caso o alternativo é usado.
+ */
+function resolveRemoteJid(key: Record<string, unknown> | null): string {
+  const primary = typeof key?.remoteJid === "string" ? key.remoteJid.trim() : "";
+  const alt = typeof key?.remoteJidAlt === "string" ? key.remoteJidAlt.trim() : "";
+  if (primary.toLowerCase().endsWith("@lid") && alt) return alt;
+  return primary;
 }
 
 /**
@@ -221,9 +266,12 @@ function toMessageDataList(payload: EvolutionWebhookPayload): EvolutionMessageDa
 
 /** Nome da instância informado pelo evento (varia entre versões da Evolution). */
 function extractInstanceName(payload: EvolutionWebhookPayload): string {
-  return String(
-    payload.instance ?? payload.instanceName ?? ""
-  ).trim();
+  const fromPayload = String(payload.instance ?? payload.instanceName ?? "").trim();
+  if (fromPayload) return fromPayload;
+
+  // Alguns builds da v2 repetem o nome da instância dentro de `data`.
+  const first = toMessageDataList(payload)[0];
+  return String(first?.instanceName ?? "").trim();
 }
 
 /** Resultado do processamento de uma mensagem (vai na resposta do webhook). */
@@ -313,11 +361,16 @@ async function replyWithAi({
     console.warn(
       "[whatsapp-webhook] resposta da IA não enviada:",
       JSON.stringify({
+        event: "messages.upsert",
         store_id: store.id,
         instance: instanceName,
         phone,
+        status: sendResult.status ?? null,
         reason: sendResult.error ?? "send_failed",
-        reply,
+        responseBody: sendResult.responseBody
+          ? truncateLogText(sendResult.responseBody)
+          : null,
+        reply: truncateLogText(reply),
       })
     );
     return {
@@ -326,6 +379,26 @@ async function replyWithAi({
       error: sendResult.error ?? "send_failed",
     };
   }
+
+  // Registra a resposta enviada (id + texto) para reconhecer o eco
+  // `messages.upsert` com `fromMe: true` que a Evolution entrega para ela.
+  rememberAssistantReply(store.id, phone, {
+    id: sendResult.messageId ?? null,
+    text: reply,
+  });
+
+  console.info(
+    "[whatsapp-webhook] resposta da IA enviada:",
+    JSON.stringify({
+      event: "messages.upsert",
+      store_id: store.id,
+      instance: instanceName,
+      phone,
+      status: sendResult.status ?? null,
+      messageId: sendResult.messageId ?? null,
+      chars: reply.length,
+    })
+  );
 
   return { phone, replied: true };
 }
@@ -344,7 +417,24 @@ async function handleMessage({
   data: EvolutionMessageData;
 }): Promise<HandledMessage> {
   const key = asRecord(data.key);
-  const remoteJid = typeof key?.remoteJid === "string" ? key.remoteJid : "";
+  const remoteJid = resolveRemoteJid(key);
+  const messageId = typeof key?.id === "string" ? key.id.trim() || null : null;
+  const fromMe = key?.fromMe === true;
+  const text = extractMessageText(data.message);
+
+  console.info(
+    "[whatsapp-webhook] mensagem recebida:",
+    JSON.stringify({
+      event: "messages.upsert",
+      instance: instanceName,
+      store_id: store.id,
+      remoteJid,
+      fromMe,
+      messageId,
+      messageType: data.messageType ?? null,
+      text: truncateLogText(text),
+    })
+  );
 
   // Grupos, listas de transmissão, status e canais nunca são respondidos.
   if (isIgnoredWhatsappJid(remoteJid)) return { skipped: "ignored_jid" };
@@ -352,11 +442,16 @@ async function handleMessage({
   const phone = normalizeCustomerPhone(normalizeJidPhone(remoteJid));
   if (!phone) return { skipped: "invalid_phone" };
 
-  const fromMe = key?.fromMe === true;
-  const text = extractMessageText(data.message);
-
-  // Loja respondeu pelo próprio WhatsApp → humano assumiu o atendimento.
+  // `fromMe = true` NUNCA recebe resposta (é o que evita o loop infinito): a
+  // Evolution entrega esse evento também para as mensagens que a própria API
+  // enviou. O eco das respostas da IA é ignorado aqui (sem pausar); apenas uma
+  // mensagem digitada pela loja no app caracteriza takeover humano.
   if (fromMe) {
+    if (isAssistantReplyEcho(store.id, phone, { id: messageId, text })) {
+      return { phone, skipped: "from_me_echo" };
+    }
+
+    // Loja respondeu pelo próprio WhatsApp → humano assumiu o atendimento.
     pauseAiForPhone(store.id, phone);
 
     if (text) {
@@ -414,12 +509,26 @@ export async function POST(request: Request) {
   }
 
   const event = String(payload.event ?? "").trim();
-  if (event && event !== "messages.upsert") {
+  const instanceName = extractInstanceName(payload);
+  const messageCount = toMessageDataList(payload).length;
+
+  // Log objetivo do evento (nunca o payload bruto: ele traz a `apikey` da
+  // instância no topo).
+  console.info(
+    "[whatsapp-webhook] evento recebido:",
+    JSON.stringify({
+      event: event || "(vazio)",
+      instance: instanceName || null,
+      messages: messageCount,
+    })
+  );
+
+  if (event && !isMessagesUpsertEvent(event)) {
     return NextResponse.json({ received: true, ignored: event });
   }
 
-  const instanceName = extractInstanceName(payload);
   if (!instanceName) {
+    console.warn("[whatsapp-webhook] evento sem instância:", event || "(vazio)");
     return NextResponse.json({ received: true, ignored: "missing_instance" });
   }
 
@@ -469,6 +578,10 @@ export async function POST(request: Request) {
   }
 
   if (!storeRow) {
+    console.warn(
+      "[whatsapp-webhook] instância sem loja vinculada (establishments.whatsapp_instance_name):",
+      instanceName
+    );
     return NextResponse.json({
       received: true,
       ignored: "unknown_instance",
@@ -482,7 +595,21 @@ export async function POST(request: Request) {
   // Sequencial de propósito: mensagens do mesmo cliente não podem gerar duas
   // respostas fora de ordem.
   for (const data of toMessageDataList(payload)) {
-    results.push(await handleMessage({ store, instanceName, data }));
+    const result = await handleMessage({ store, instanceName, data });
+    results.push(result);
+
+    if (result.skipped || result.error) {
+      console.info(
+        "[whatsapp-webhook] mensagem não respondida:",
+        JSON.stringify({
+          instance: instanceName,
+          store_id: store.id,
+          phone: result.phone ?? null,
+          skipped: result.skipped ?? null,
+          error: result.error ?? null,
+        })
+      );
+    }
   }
 
   return NextResponse.json({ received: true, results });
