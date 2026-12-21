@@ -8,6 +8,7 @@ import {
   IN_PROGRESS_ORDER_STATUSES,
   belongsToTableSession,
 } from "@/lib/tableSession";
+import { fetchEstablishmentServiceFeePercent } from "@/lib/tableServiceFee";
 
 /**
  * GET /api/tables/session?table_id=…&establishment_id=…
@@ -20,10 +21,18 @@ import {
  * (`lib/tableSession.ts`). Pedidos cancelados e os de sessões anteriores da
  * mesa ficam de fora.
  *
- * Usado pelo painel de Mesas (`/painel/mesas`) para mostrar o consumo da
- * sessão e o total a fechar. O fechamento em si é
- * `PUT /api/tables { action: "close" }`, que finaliza esses pedidos e libera a
- * mesa.
+ * Usado pelo painel de Mesas (`/painel/mesas`) e pelo PDV para mostrar o
+ * consumo da sessão, o que já foi recebido e o saldo. O recebimento (parcial ou
+ * total, com a taxa de garçom opcional) é `POST /api/tables/payments`, que
+ * lança o pagamento em `table_session_payments` e só libera a mesa quando o
+ * saldo zera; o fechamento direto, sem dividir a conta, é
+ * `PUT /api/tables { action: "close" }`.
+ *
+ * Taxa de garçom: `service_fee_percent` é o percentual configurado na loja
+ * (`establishments.service_fee_percent`, 0 = desativada — migração
+ * 20261219000001) e `service_fee_total` é o que já foi recebido de taxa nos
+ * pagamentos parciais desta sessão (fora de `open_total`/`paid_total`, que
+ * medem só o consumo).
  */
 
 /** Linha de `orders` consumida pelo resumo da comanda. */
@@ -159,17 +168,43 @@ export async function GET(request: Request) {
     item_index: number | null;
     quantity: number | null;
     amount: number | string | null;
+    /** Taxa de garçom recebida por fora de `amount` (migração 20261219000001). */
+    service_fee_amount?: number | string | null;
   }
   const orderIds = list.map((order) => order.id);
   let partialRows: PartialRow[] = [];
   if (orderIds.length > 0) {
-    const { data: partialData, error: partialError } = await adminClient
+    // Tenta já trazer a taxa de garçom; base sem a migração cai no select
+    // antigo (a taxa fica zerada e nada mais muda).
+    const withFee = await adminClient
       .from("table_session_payments")
-      .select("order_id, item_index, quantity, amount")
+      .select("order_id, item_index, quantity, amount, service_fee_amount")
       .eq("table_id", tableId)
       .in("order_id", orderIds);
-    if (!partialError) partialRows = (partialData ?? []) as PartialRow[];
+    if (!withFee.error) {
+      partialRows = (withFee.data ?? []) as PartialRow[];
+    } else if (/service_fee_/i.test(withFee.error.message ?? "")) {
+      const legacy = await adminClient
+        .from("table_session_payments")
+        .select("order_id, item_index, quantity, amount")
+        .eq("table_id", tableId)
+        .in("order_id", orderIds);
+      if (!legacy.error) partialRows = (legacy.data ?? []) as PartialRow[];
+    }
   }
+
+  // Taxa de garçom já recebida nesta sessão (fica fora de `paid_total`).
+  const serviceFeeTotal = round(
+    partialRows.reduce(
+      (sum, row) => sum + (Number(row.service_fee_amount) || 0),
+      0
+    )
+  );
+  // Percentual configurado na loja: o modal de recebimento usa como padrão do
+  // switch "Cobrar taxa de garçom". `0` = loja sem taxa (switch desabilitado).
+  const serviceFeePercent = await fetchEstablishmentServiceFeePercent(
+    tableRow.establishment_id
+  );
 
   const isPaidOrder = (order: SessionOrderRow) =>
     (order.payment_status ?? "").trim().toLowerCase() === "pago";
@@ -203,6 +238,10 @@ export async function GET(request: Request) {
         quantity: Number(row.quantity) || 0,
         amount: Number(row.amount) || 0,
       })),
+      // Taxa de garçom: percentual vigente na loja (padrão do switch) e total
+      // já recebido de taxa nos pagamentos parciais desta sessão.
+      service_fee_percent: serviceFeePercent,
+      service_fee_total: serviceFeeTotal,
     },
     { status: 200 }
   );

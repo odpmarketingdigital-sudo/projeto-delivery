@@ -140,6 +140,11 @@ export function PainelMesas({
     null
   );
 
+  // Forma de pagamento pré-selecionada no modal (vem do seletor da gaveta ou
+  // do padrão "dinheiro" ao abrir pela lista de mesas).
+  const [paymentInitialMethod, setPaymentInitialMethod] =
+    useState<InStorePaymentMethod>("dinheiro");
+
   // Descarta respostas fora de ordem quando o estabelecimento muda rápido.
   const requestSeq = useRef(0);
 
@@ -196,6 +201,8 @@ export function PainelMesas({
         paid_total?: number;
         unpaid_total?: number;
         item_payments?: TableSession["item_payments"];
+        service_fee_percent?: number | string | null;
+        service_fee_total?: number | string | null;
         error?: string;
       };
       if (!res.ok) throw new Error(data.error ?? "Falha ao carregar a comanda.");
@@ -206,6 +213,8 @@ export function PainelMesas({
         paid_total: Number(data.paid_total) || 0,
         unpaid_total: Number(data.unpaid_total) || 0,
         item_payments: data.item_payments ?? [],
+        service_fee_percent: Number(data.service_fee_percent) || 0,
+        service_fee_total: Number(data.service_fee_total) || 0,
       });
     } catch (err) {
       setSession(null);
@@ -471,12 +480,26 @@ export function PainelMesas({
   );
 
   /**
-   * “Fechar conta” acionado pela gaveta da comanda: finaliza os pedidos abertos
-   * (`PUT /api/tables { action: "close" }`) gravando a forma de pagamento
-   * escolhida no que ainda estava pendente e devolve o operador ao salão.
+   * “Fechar conta” da mesa (botão da lista ou da gaveta da comanda).
+   *
+   * Com saldo a receber abre o `TablePaymentModal` — é lá que o operador
+   * escolhe a forma, divide a conta e decide o switch opcional “Cobrar taxa de
+   * garçom”, e o servidor lança consumo + taxa no caixa. Sem saldo (consumo já
+   * marcado como pago na comanda) libera direto por `PUT /api/tables { action:
+   * "close" }`, porque não há consumo a receber nem base de cálculo para taxa.
    */
   const handleCloseBill = useCallback(
-    async (table: RestaurantTable, paymentMethod: InStorePaymentMethod) => {
+    async (
+      table: RestaurantTable,
+      paymentMethod: InStorePaymentMethod = "dinheiro"
+    ) => {
+      const openTotal = Number(table.open_total) || 0;
+      const paidTotal = Number(table.paid_total) || 0;
+      if (openTotal - paidTotal > 0.005) {
+        setPaymentInitialMethod(paymentMethod);
+        setPaymentTarget(table);
+        return;
+      }
       await runAction(table, "close", paymentMethod);
       selectTable(null);
     },
@@ -1014,6 +1037,7 @@ export function PainelMesas({
                           type="button"
                           onClick={() => {
                             selectTable(table);
+                            setPaymentInitialMethod("dinheiro");
                             setPaymentTarget(table);
                           }}
                           disabled={isBusy}
@@ -1026,7 +1050,10 @@ export function PainelMesas({
                       {table.status !== "livre" && (
                         <button
                           type="button"
-                          onClick={() => void runAction(table, "close")}
+                          onClick={() => {
+                            selectTable(table);
+                            void handleCloseBill(table);
+                          }}
                           disabled={isBusy}
                           className="inline-flex items-center justify-center rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 disabled:cursor-not-allowed disabled:opacity-50"
                         >
@@ -1083,7 +1110,10 @@ export function PainelMesas({
             onCloseBill={(paymentMethod) =>
               void handleCloseBill(selectedTable, paymentMethod)
             }
-            onOpenPayment={() => setPaymentTarget(selectedTable)}
+            onOpenPayment={() => {
+              setPaymentInitialMethod("dinheiro");
+              setPaymentTarget(selectedTable);
+            }}
             onAddOrder={() =>
               setOrderTarget({ channel: "table", table: selectedTable })
             }
@@ -1100,6 +1130,9 @@ export function PainelMesas({
             paidTotal={session.paid_total}
             itemPayments={session.item_payments ?? []}
             establishmentName={establishmentName}
+            serviceFeePercent={session.service_fee_percent ?? 0}
+            serviceFeeTotal={session.service_fee_total ?? 0}
+            initialMethod={paymentInitialMethod}
             busy={busyTableId === paymentTarget.id || isLoadingSession}
             onClose={() => setPaymentTarget(null)}
             onPaid={async (message, settled) => {

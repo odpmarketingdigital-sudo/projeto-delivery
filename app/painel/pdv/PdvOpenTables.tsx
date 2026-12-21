@@ -18,10 +18,12 @@ import type { RestaurantTable, TableSession } from "@/lib/types";
  * obrigar o operador a abrir `/painel/mesas`, este modal lista as mesas com
  * sessão aberta e fecha a conta na forma escolhida aqui.
  *
- * O fechamento é o MESMO de `/painel/mesas`: `PUT /api/tables { action:
- * "close", payment_method }`. Quem quita os pedidos é a API — e ela também
- * lança a venda na gaveta do turno aberto (best-effort, `cash_movements`);
- * sem caixa aberto a mesa fecha igual, só não movimenta a gaveta.
+ * O recebimento é o MESMO de `/painel/mesas`: abre o `TablePaymentModal`
+ * (pagamento total, parcial ou divisão — com o switch opcional "Cobrar taxa de
+ * garçom") e grava em `POST /api/tables/payments`. Quem quita os pedidos é a
+ * API — e ela também lança consumo + taxa na gaveta do turno aberto
+ * (best-effort, `cash_movements`); sem caixa aberto a mesa fecha igual, só não
+ * movimenta a gaveta.
  */
 
 /** Props do modal. */
@@ -39,6 +41,38 @@ export interface PdvOpenTablesModalProps {
   onClosed: (message: string) => void;
 }
 
+/**
+ * Payload de `GET /api/tables/session` consumido pelo recebimento.
+ *
+ * A taxa de garçom vem em `service_fee_percent` (configuração da loja) e
+ * `service_fee_total` (o que já foi recebido de taxa nesta sessão); ambos
+ * ausentes em respostas sem a migração `20261219000001`.
+ */
+type SessionPayload = {
+  orders?: TableSession["orders"];
+  open_orders?: number;
+  open_total?: number;
+  paid_total?: number;
+  unpaid_total?: number;
+  item_payments?: TableSession["item_payments"];
+  service_fee_percent?: number | string | null;
+  service_fee_total?: number | string | null;
+};
+
+/** Converte o payload da sessão no formato de `TableSession`. */
+function toTableSession(data: SessionPayload): TableSession {
+  return {
+    orders: data.orders ?? [],
+    open_orders: Number(data.open_orders) || 0,
+    open_total: Number(data.open_total) || 0,
+    paid_total: Number(data.paid_total) || 0,
+    unpaid_total: Number(data.unpaid_total) || 0,
+    item_payments: data.item_payments ?? [],
+    service_fee_percent: Number(data.service_fee_percent) || 0,
+    service_fee_total: Number(data.service_fee_total) || 0,
+  };
+}
+
 export function PdvOpenTablesModal({
   establishmentId,
   establishmentName = "",
@@ -54,6 +88,8 @@ export function PdvOpenTablesModal({
   const [paymentTarget, setPaymentTarget] = useState<{
     table: RestaurantTable;
     session: TableSession;
+    /** Forma escolhida no seletor do modal (pré-seleciona o recebimento). */
+    initialMethod: InStorePaymentMethod;
   } | null>(null);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
 
@@ -105,70 +141,51 @@ export function PdvOpenTablesModal({
     [tables]
   );
 
-  const openPayment = useCallback(async (table: RestaurantTable) => {
-    setLoadingSessionId(table.id);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/tables/session?table_id=${encodeURIComponent(table.id)}`,
-        { cache: "no-store" }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        orders?: TableSession["orders"];
-        open_orders?: number;
-        open_total?: number;
-        paid_total?: number;
-        unpaid_total?: number;
-        item_payments?: TableSession["item_payments"];
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error ?? "Falha ao carregar a comanda da mesa.");
+  const openPayment = useCallback(
+    async (
+      table: RestaurantTable,
+      initialMethod: InStorePaymentMethod = "dinheiro"
+    ) => {
+      setLoadingSessionId(table.id);
+      setError(null);
+      try {
+        const res = await fetch(
+          `/api/tables/session?table_id=${encodeURIComponent(table.id)}`,
+          { cache: "no-store" }
+        );
+        const data = (await res.json().catch(() => ({}))) as SessionPayload & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error ?? "Falha ao carregar a comanda da mesa.");
+        }
+        setPaymentTarget({
+          table,
+          session: toTableSession(data),
+          initialMethod,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Erro inesperado.");
+      } finally {
+        setLoadingSessionId(null);
       }
-      setPaymentTarget({
-        table,
-        session: {
-          orders: data.orders ?? [],
-          open_orders: Number(data.open_orders) || 0,
-          open_total: Number(data.open_total) || 0,
-          paid_total: Number(data.paid_total) || 0,
-          unpaid_total: Number(data.unpaid_total) || 0,
-          item_payments: data.item_payments ?? [],
-        },
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro inesperado.");
-    } finally {
-      setLoadingSessionId(null);
-    }
-  }, []);
+    },
+    []
+  );
 
   const refreshPaymentSession = useCallback(
-    async (table: RestaurantTable) => {
+    async (table: RestaurantTable, initialMethod: InStorePaymentMethod) => {
       try {
         const res = await fetch(
           `/api/tables/session?table_id=${encodeURIComponent(table.id)}`,
           { cache: "no-store" }
         );
         if (!res.ok) return;
-        const data = (await res.json().catch(() => ({}))) as {
-          orders?: TableSession["orders"];
-          open_orders?: number;
-          open_total?: number;
-          paid_total?: number;
-          unpaid_total?: number;
-          item_payments?: TableSession["item_payments"];
-        };
+        const data = (await res.json().catch(() => ({}))) as SessionPayload;
         setPaymentTarget({
           table,
-          session: {
-            orders: data.orders ?? [],
-            open_orders: Number(data.open_orders) || 0,
-            open_total: Number(data.open_total) || 0,
-            paid_total: Number(data.paid_total) || 0,
-            unpaid_total: Number(data.unpaid_total) || 0,
-            item_payments: data.item_payments ?? [],
-          },
+          session: toTableSession(data),
+          initialMethod,
         });
       } catch {
         // Mantém a sessão anterior; o próximo clique tenta de novo.
@@ -177,6 +194,10 @@ export function PdvOpenTablesModal({
     []
   );
 
+  /**
+   * Fecha a mesa direto por `PUT /api/tables { action: "close" }` — só vale
+   * quando não há saldo a receber (consumo todo marcado como pago na comanda).
+   */
   const handleCloseTable = useCallback(
     async (table: RestaurantTable) => {
       setBusyId(table.id);
@@ -216,6 +237,24 @@ export function PdvOpenTablesModal({
       }
     },
     [paymentMethod, fetchTables, onClosed]
+  );
+
+  /**
+   * Recebimento de uma mesa: com saldo em aberto abre o `TablePaymentModal`
+   * (forma pré-selecionada, divisão e switch opcional da taxa de garçom); sem
+   * saldo, libera a mesa direto — não há consumo a receber nem base para taxa.
+   */
+  const handleReceive = useCallback(
+    (table: RestaurantTable) => {
+      const openTotal = Number(table.open_total) || 0;
+      const paidTotal = Number(table.paid_total) || 0;
+      if (openTotal - paidTotal > 0.005) {
+        void openPayment(table, paymentMethod);
+        return;
+      }
+      void handleCloseTable(table);
+    },
+    [openPayment, handleCloseTable, paymentMethod]
   );
 
   return (
@@ -342,7 +381,7 @@ export function PdvOpenTablesModal({
                     <div className="mt-2.5 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => void openPayment(table)}
+                        onClick={() => void openPayment(table, paymentMethod)}
                         disabled={loadingSessionId === table.id}
                         className="min-w-[130px] flex-1 rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-center text-sm font-semibold leading-tight text-violet-700 transition hover:bg-violet-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/40 disabled:cursor-not-allowed disabled:opacity-60"
                       >
@@ -352,13 +391,17 @@ export function PdvOpenTablesModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleCloseTable(table)}
-                        disabled={busyId === table.id}
+                        onClick={() => handleReceive(table)}
+                        disabled={
+                          busyId === table.id || loadingSessionId === table.id
+                        }
                         className="min-w-[130px] flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-center text-sm font-semibold leading-tight text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {busyId === table.id
                           ? "Fechando…"
-                          : `Receber em ${paymentMethodLabel(paymentMethod)}`}
+                          : loadingSessionId === table.id
+                            ? "Abrindo…"
+                            : `Receber em ${paymentMethodLabel(paymentMethod)}`}
                       </button>
                     </div>
                   </li>
@@ -397,6 +440,9 @@ export function PdvOpenTablesModal({
           paidTotal={paymentTarget.session.paid_total}
           itemPayments={paymentTarget.session.item_payments ?? []}
           establishmentName={establishmentName}
+          serviceFeePercent={paymentTarget.session.service_fee_percent ?? 0}
+          serviceFeeTotal={paymentTarget.session.service_fee_total ?? 0}
+          initialMethod={paymentTarget.initialMethod}
           busy={
             busyId === paymentTarget.table.id ||
             loadingSessionId === paymentTarget.table.id
@@ -408,7 +454,10 @@ export function PdvOpenTablesModal({
               setPaymentTarget(null);
               onClosed(message);
             } else if (paymentTarget) {
-              await refreshPaymentSession(paymentTarget.table);
+              await refreshPaymentSession(
+                paymentTarget.table,
+                paymentTarget.initialMethod
+              );
             }
           }}
         />

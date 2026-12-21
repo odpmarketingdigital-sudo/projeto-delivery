@@ -9,6 +9,11 @@ import {
   type InStorePaymentMethod,
 } from "@/lib/paymentLabels";
 import {
+  computeServiceFee,
+  normalizeServiceFeePercent,
+  roundBillCurrency,
+} from "@/lib/tableBillSplit";
+import {
   normalizeOrderStatus,
   type RestaurantTable,
   type TableSession,
@@ -78,8 +83,11 @@ export interface TableComandaDrawerProps {
     paymentMethod: InStorePaymentMethod
   ) => void;
   /**
-   * Fecha a conta da mesa (`PUT /api/tables { action: "close" }`) gravando a
-   * forma de pagamento recebida nos pedidos que ainda estavam pendentes.
+   * “Fechar conta”: com saldo a receber abre o recebimento (o modal de
+   * pagamento, que pré-seleciona `paymentMethod` e traz o switch opcional
+   * “Cobrar taxa de garçom”); sem saldo libera a mesa direto
+   * (`PUT /api/tables { action: "close" }`), gravando a forma recebida nos
+   * pedidos que ainda estavam pendentes.
    */
   onCloseBill: (paymentMethod: InStorePaymentMethod) => void;
   /** Abre o recebimento parcial / divisão da comanda (por item, valor ou pessoa). */
@@ -139,8 +147,11 @@ function isPaid(order: TableSessionOrder): boolean {
  *
  * Lista todos os pedidos da sessão (com itens, adicionais, sabores e
  * observações), o consumo total, o que já foi recebido e o que falta para
- * liberar a mesa. As classes `thermal-receipt*` definem largura e tipografia na
- * impressão (`app/globals.css`).
+ * liberar a mesa. Quando a loja tem taxa de garçom configurada, imprime também
+ * as linhas discretas da taxa OPCIONAL sobre o saldo em aberto ("Taxa de
+ * serviço (X% - opcional)" e "Total c/ taxa (opcional)") — o cupom deixa claro
+ * que a cobrança depende do operador no recebimento. As classes `thermal-receipt*`
+ * definem largura e tipografia na impressão (`app/globals.css`).
  */
 function TableComandaReceipt({
   table,
@@ -156,6 +167,25 @@ function TableComandaReceipt({
 }) {
   const paidTotal = session.paid_total;
   const unpaidTotal = session.unpaid_total;
+  // Taxa de garçom já recebida nos pagamentos parciais — fica FORA do consumo.
+  const serviceFeeTotal = Number(session.service_fee_total) || 0;
+  // Taxa de garçom OPCIONAL: o percentual vem da configuração da loja
+  // (`establishments.service_fee_percent`, `0` = desativada). O cupom só SUGERE
+  // a taxa sobre o saldo em aberto — mesma base que o modal de recebimento usa
+  // ao calcular a taxa do valor recebido agora — e deixa explícito que ela é
+  // opcional, porque só é cobrada se o operador ligar "Cobrar taxa de garçom"
+  // no recebimento da mesa.
+  const serviceFeePercent = normalizeServiceFeePercent(
+    session.service_fee_percent
+  );
+  const serviceFeeSuggested = roundBillCurrency(
+    computeServiceFee(unpaidTotal, serviceFeePercent)
+  );
+  // Sem saldo em aberto (ou taxa zerada no arredondamento) não há o que sugerir.
+  const showOptionalServiceFee = serviceFeeSuggested > 0;
+  const totalWithOptionalServiceFee = roundBillCurrency(
+    unpaidTotal + serviceFeeSuggested
+  );
 
   return (
     <div className="text-black">
@@ -242,10 +272,28 @@ function TableComandaReceipt({
         <span>Recebido</span>
         <span>{currency(paidTotal)}</span>
       </div>
+      {serviceFeeTotal > 0 && (
+        <div className="flex justify-between text-[9pt]">
+          <span>Taxa de serviço recebida (opcional)</span>
+          <span>{currency(serviceFeeTotal)}</span>
+        </div>
+      )}
       <div className="mt-1 flex justify-between border-t border-black pt-1 text-sm font-bold">
         <span>FALTA RECEBER</span>
         <span>{currency(unpaidTotal)}</span>
       </div>
+      {showOptionalServiceFee && (
+        <>
+          <div className="flex justify-between text-[9pt]">
+            <span>Taxa de serviço ({serviceFeePercent}% - opcional)</span>
+            <span>{currency(serviceFeeSuggested)}</span>
+          </div>
+          <div className="flex justify-between text-[9pt]">
+            <span>Total c/ taxa (opcional)</span>
+            <span>{currency(totalWithOptionalServiceFee)}</span>
+          </div>
+        </>
+      )}
       {unpaidTotal > 0 && (
         <p className="text-[9pt]">
           Receber em: {paymentMethodLabel(paymentMethod)}
@@ -661,7 +709,7 @@ export function TableComandaDrawer({
               type="button"
               onClick={() => onCloseBill(paymentMethod)}
               disabled={orders.length === 0 || isClosingBill}
-              title={`Recebe o que falta em ${paymentMethodLabel(paymentMethod)} e libera a mesa.`}
+              title={`Recebe o que falta em ${paymentMethodLabel(paymentMethod)} (com opção de taxa de garçom) e libera a mesa.`}
               className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isClosingBill ? "Fechando…" : "Fechar conta"}

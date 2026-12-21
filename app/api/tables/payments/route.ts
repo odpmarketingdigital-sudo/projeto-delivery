@@ -10,6 +10,8 @@ import {
 import { normalizeCardBrandName } from "@/lib/cardBrands";
 import { roundCurrency } from "@/lib/pdv";
 import { belongsToTableSession } from "@/lib/tableSession";
+import { computeServiceFee } from "@/lib/tableBillSplit";
+import { fetchEstablishmentServiceFeePercent } from "@/lib/tableServiceFee";
 
 /**
  * POST /api/tables/payments
@@ -17,6 +19,15 @@ import { belongsToTableSession } from "@/lib/tableSession";
  * Recebe um pagamento PARCIAL (ou o fechamento) da comanda de uma mesa:
  * total, por item/quantidade, valor livre ou cota da divisão por pessoa.
  * Lança o valor no caixa (best-effort) e só libera a mesa quando o saldo zera.
+ *
+ * Taxa de garçom (opcional, migração 20261219000001): quando o corpo traz
+ * `service_fee_applied: true`, a taxa é calculada sobre o consumo recebido
+ * usando o percentual configurado na loja (`establishments.service_fee_percent`)
+ * e entra POR FORA do `amount` — o saldo da comanda (`paid_total`/
+ * `remaining_total`) continua medindo só o consumo, enquanto a gaveta recebe
+ * `amount + service_fee_amount`. A linha gravada em `table_session_payments`
+ * registra se a taxa foi cobrada, o percentual e o valor
+ * (`service_fee_applied`, `service_fee_percent`, `service_fee_amount`).
  */
 
 interface PaymentItemInput {
@@ -32,6 +43,12 @@ interface PaymentBody {
   cash_received?: unknown;
   card_brand?: unknown;
   items?: unknown;
+  /** `true` quando o operador ligou "Cobrar taxa de garçom" neste recebimento. */
+  service_fee_applied?: unknown;
+  /** Percentual usado no preview do painel (conferência contra a loja). */
+  service_fee_percent?: unknown;
+  /** Taxa calculada no preview do painel (conferência contra o servidor). */
+  service_fee_amount?: unknown;
 }
 
 interface SessionOrderRow {
@@ -297,19 +314,62 @@ export async function POST(request: Request) {
     );
   }
 
+  // ---- Taxa de garçom (opcional, decidida neste recebimento) ---------------
+  // O percentual efetivo é SEMPRE o configurado na loja agora: se o painel
+  // mandou outro percentual/valor, o pagamento é recusado para o operador
+  // reabrir o recebimento com o valor vigente (evita cobrar taxa diferente da
+  // configurada, inclusive quando a taxa foi desativada no meio do turno).
+  const feeRequested = body.service_fee_applied === true;
+  const configuredFeePercent = feeRequested
+    ? await fetchEstablishmentServiceFeePercent(table.establishment_id)
+    : 0;
+  const serviceFeeAmount = feeRequested
+    ? computeServiceFee(requestedAmount, configuredFeePercent)
+    : 0;
+  if (feeRequested) {
+    const sentPercent = body.service_fee_percent;
+    const sentAmount = body.service_fee_amount;
+    const percentMismatch =
+      sentPercent !== undefined &&
+      sentPercent !== null &&
+      (!Number.isFinite(Number(sentPercent)) ||
+        Math.abs(Number(sentPercent) - configuredFeePercent) > 0.005);
+    const amountMismatch =
+      sentAmount !== undefined &&
+      sentAmount !== null &&
+      (!Number.isFinite(Number(sentAmount)) ||
+        Math.abs(Number(sentAmount) - serviceFeeAmount) > 0.005);
+    if (percentMismatch || amountMismatch) {
+      return NextResponse.json(
+        {
+          error: `A taxa de garçom da loja mudou (${configuredFeePercent}% agora). Feche e reabra o recebimento da mesa.`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+  /** `true` quando a taxa realmente entra neste pagamento (percentual > 0). */
+  const serviceFeeCharged = feeRequested && serviceFeeAmount > 0;
+  /** Total que o cliente paga agora: consumo + taxa (quando cobrada). */
+  const totalReceived = roundCurrency(requestedAmount + serviceFeeAmount);
+
   const cashReceived =
     method === "dinheiro" && Number(body.cash_received) > 0
       ? roundCurrency(Number(body.cash_received))
       : null;
-  if (cashReceived !== null && cashReceived < requestedAmount - 0.005) {
+  if (cashReceived !== null && cashReceived < totalReceived - 0.005) {
     return NextResponse.json(
-      { error: "O dinheiro entregue é menor que o valor recebido." },
+      {
+        error: serviceFeeCharged
+          ? "O dinheiro entregue é menor que o total a receber (consumo + taxa de garçom)."
+          : "O dinheiro entregue é menor que o valor recebido.",
+      },
       { status: 400 }
     );
   }
   const changeAmount =
     cashReceived !== null
-      ? roundCurrency(Math.max(0, cashReceived - requestedAmount))
+      ? roundCurrency(Math.max(0, cashReceived - totalReceived))
       : null;
 
   // ---- Distribui o valor nos pedidos e grava as linhas parciais ------------
@@ -354,7 +414,19 @@ export async function POST(request: Request) {
   const cardType = inStoreCardType(method);
   const cardBrand = cardType ? normalizeCardBrandName(body.card_brand) : null;
 
-  const insertResult = await adminClient.from("table_session_payments").insert(
+  // Colunas da taxa de garçom (migração 20261219000001): gravadas apenas na
+  // primeira linha do recebimento, que é a que concentra `cash_received`/
+  // `change_amount`; as demais linhas do mesmo pagamento ficam com os defaults
+  // (`service_fee_applied = false`, `service_fee_amount = 0`).
+  const serviceFeeColumns = serviceFeeCharged
+    ? {
+        service_fee_applied: true,
+        service_fee_percent: configuredFeePercent,
+        service_fee_amount: serviceFeeAmount,
+      }
+    : {};
+
+  const buildPaymentRows = (includeServiceFee: boolean) =>
     rowsToInsert.map((row, index) => ({
       establishment_id: table.establishment_id,
       table_id: tableId,
@@ -363,8 +435,24 @@ export async function POST(request: Request) {
       card_brand: cardBrand,
       cash_received: index === 0 ? cashReceived : null,
       change_amount: index === 0 ? changeAmount : null,
-    }))
-  );
+      ...(includeServiceFee && index === 0 ? serviceFeeColumns : {}),
+    }));
+
+  let insertResult = await adminClient
+    .from("table_session_payments")
+    .insert(buildPaymentRows(serviceFeeCharged));
+
+  // Base ainda sem a migração da taxa: grava o pagamento sem as colunas novas
+  // (a taxa cobrada continua no caixa, mas não fica registrada na comanda).
+  if (
+    insertResult.error &&
+    serviceFeeCharged &&
+    /service_fee_/i.test(insertResult.error.message ?? "")
+  ) {
+    insertResult = await adminClient
+      .from("table_session_payments")
+      .insert(buildPaymentRows(false));
+  }
 
   if (insertResult.error) {
     if (isMissingSchemaError(insertResult.error.message)) {
@@ -387,6 +475,12 @@ export async function POST(request: Request) {
   const open = await fetchOpenCashRegister(adminClient, table.establishment_id);
   if (open.register) {
     const firstOrderId = rowsToInsert[0]?.order_id;
+    // A gaveta recebe o total pago pelo cliente: consumo + taxa de garçom.
+    const serviceFeeNote = serviceFeeCharged
+      ? ` · inclui taxa de garçom ${configuredFeePercent}% (R$ ${serviceFeeAmount
+          .toFixed(2)
+          .replace(".", ",")})`
+      : "";
     const recorded = await recordCashSaleMovements(
       adminClient,
       open.register,
@@ -394,9 +488,9 @@ export async function POST(request: Request) {
       [
         {
           method,
-          amount: requestedAmount,
+          amount: totalReceived,
           order_id: typeof firstOrderId === "string" ? firstOrderId : null,
-          note: `Pagamento parcial · ${table.label}`,
+          note: `Pagamento parcial · ${table.label}${serviceFeeNote}`,
           card_type: cardType,
           card_brand: cardBrand,
         },
@@ -444,6 +538,10 @@ export async function POST(request: Request) {
   return NextResponse.json({
     ok: true,
     paid_now: requestedAmount,
+    service_fee_applied: serviceFeeCharged,
+    service_fee_percent: serviceFeeCharged ? configuredFeePercent : 0,
+    service_fee_amount: serviceFeeAmount,
+    total_received: totalReceived,
     paid_total: newPaid,
     remaining_total: remaining,
     settled,

@@ -214,6 +214,14 @@ export function OrderCard({
                 "Cartão na entrega"}
             </p>
           )}
+          {/* Venda do PDV recebida em parcelas: parte do valor já entrou no
+              caixa e falta receber o restante (retome no PDV → Pagamento
+              parcial / dividir). */}
+          {(order.payment_status ?? "").trim().toLowerCase() === "parcial" && (
+            <p className="mt-1 text-[11px] font-bold text-amber-700">
+              💰 Parcialmente pago — falta receber
+            </p>
+          )}
         </div>
 
         <span

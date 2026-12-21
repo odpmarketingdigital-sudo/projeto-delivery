@@ -316,6 +316,111 @@ export function planPdvPayments(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Pagamento parcial (PDV): uma parcela por vez até zerar o saldo
+// ---------------------------------------------------------------------------
+
+/** Valor monetário vindo do navegador/banco (número ou texto "50,00"). */
+function readPdvMoneyAmount(value: unknown): number {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return roundCurrency(Math.min(value, MAX_PDV_AMOUNT));
+  }
+  if (typeof value === "string") return parsePdvMoneyInput(value);
+  return 0;
+}
+
+/** Resultado do cálculo de UMA parcela do pagamento parcial do PDV. */
+export interface PdvPartialPaymentPlan {
+  /** Valor efetivamente alocado na venda neste recebimento (0 quando inválido). */
+  amount: number;
+  /** `true` quando este recebimento zera o saldo restante. */
+  settled: boolean;
+  /** Forma de pagamento normalizada (`IN_STORE_PAYMENT_OPTIONS`). */
+  method: InStorePaymentMethod;
+  /** Dinheiro entregue (somente dinheiro; `null` nas demais formas/ausente). */
+  cashReceived: number | null;
+  /** Troco a devolver neste recebimento (0 quando não há). */
+  change: number;
+  /** Saldo que continua em aberto depois deste recebimento. */
+  remainingAfter: number;
+  /** Mensagem de validação (`null` quando a parcela pode ser registrada). */
+  error: string | null;
+}
+
+/**
+ * Valida e calcula UMA parcela do pagamento parcial do PDV.
+ *
+ * Mesmas regras no navegador (pré-visualização) e no servidor (fonte da
+ * verdade em `POST /api/pdv/payments`):
+ *  - o valor recebido agora precisa ser maior que zero e **nunca pode passar do
+ *    saldo restante** (parcela maior que o saldo é recusada — troco só existe
+ *    em dinheiro, via `cashReceived`, que é o dinheiro entregue pelo cliente);
+ *  - em dinheiro, o dinheiro entregue precisa cobrir o valor da parcela e a
+ *    sobra vira troco (`change`); nas demais formas `cashReceived` é ignorado;
+ *  - valor a menos de R$ 0,005 do saldo quita a venda (evita sobrar R$ 0,01 que
+ *    nunca mais seria cobrado).
+ */
+export function planPdvPartialPayment(
+  raw: { amount?: unknown; method?: unknown; cashReceived?: unknown },
+  remainingTotal: number
+): PdvPartialPaymentPlan {
+  const remaining = roundCurrency(Math.max(0, Number(remainingTotal) || 0));
+  const method = normalizeInStorePaymentMethod(raw.method);
+  const empty: PdvPartialPaymentPlan = {
+    amount: 0,
+    settled: false,
+    method,
+    cashReceived: null,
+    change: 0,
+    remainingAfter: remaining,
+    error: null,
+  };
+
+  if (remaining <= 0) {
+    return { ...empty, error: "Esta venda já está totalmente recebida." };
+  }
+
+  const amount = readPdvMoneyAmount(raw.amount);
+  if (amount <= 0) {
+    return { ...empty, error: "Informe um valor a receber agora maior que zero." };
+  }
+  if (amount > remaining + 0.005) {
+    return {
+      ...empty,
+      error: `O valor a receber agora (${formatPdvCurrency(amount)}) excede o restante (${formatPdvCurrency(remaining)}).`,
+    };
+  }
+
+  // Tolerância de centavos: um valor a 0,005 do saldo quita a venda.
+  const applied = amount >= remaining - 0.005 ? remaining : amount;
+
+  const cashReceived =
+    method === "dinheiro" ? readPdvMoneyAmount(raw.cashReceived) || null : null;
+  if (cashReceived !== null && cashReceived + 0.005 < applied) {
+    return {
+      ...empty,
+      amount: applied,
+      cashReceived,
+      error: "O dinheiro entregue é menor que o valor a receber agora.",
+    };
+  }
+
+  const change =
+    cashReceived !== null ? roundCurrency(Math.max(0, cashReceived - applied)) : 0;
+  const remainingAfter = roundCurrency(Math.max(0, remaining - applied));
+
+  return {
+    amount: applied,
+    settled: remainingAfter <= 0.005,
+    method,
+    cashReceived,
+    change,
+    remainingAfter: remainingAfter <= 0.005 ? 0 : remainingAfter,
+    error: null,
+  };
+}
+
 /** Senha do balcão com 3 dígitos ("007"). */
 export function formatPdvSenha(sequence: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(sequence) ? sequence : 0));

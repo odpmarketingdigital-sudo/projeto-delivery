@@ -6,6 +6,7 @@ import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsEstablishmentSelect } from "../components/SettingsEstablishmentSelect";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
+import { ServiceFeeCard } from "../ServiceFeeCard";
 import { WaiterModeCard } from "../WaiterModeCard";
 
 /**
@@ -14,12 +15,15 @@ import { WaiterModeCard } from "../WaiterModeCard";
  * Reúne a configuração do atendimento presencial:
  *  - o **Modo garçom** (`WaiterModeCard`, já extraído na Fase 1): PIN que
  *    restringe o aparelho do salão a mesas/comanda/fechamento;
+ *  - a **Taxa de garçom** (`ServiceFeeCard`): percentual sugerido no
+ *    recebimento de mesa (a cobrança é decidida por pagamento no caixa);
  *  - o atalho para **Mesas** (`/painel/mesas`), onde ficam o cadastro de mesas,
  *    os QR Codes e a comanda.
  *
  * Cada card cuida do próprio salvamento (rotas dedicadas:
- * `PUT/DELETE /api/establishment/waiter-pin`), por isso esta página não tem
- * barra de salvar.
+ * `PUT/DELETE /api/establishment/waiter-pin` e
+ * `PUT /api/establishment/service-fee`), por isso esta página não tem barra de
+ * salvar.
  */
 export function ConfiguracoesSalao() {
   const {
@@ -86,6 +90,11 @@ export function ConfiguracoesSalao() {
             do dono; a entrada no modo acontece em /painel/garcom. O card só
             monta com a loja resolvida (super admin escolhe antes pelo select). */}
         {selectedId && <WaiterModeCard establishmentId={selectedId} />}
+
+        {/* Taxa de garçom — percentual sugerido no recebimento de mesa. O
+            switch "Cobrar taxa de garçom" fica no modal de recebimento (Mesas e
+            PDV) e decide, pagamento a pagamento, se a taxa entra ou não. */}
+        {selectedId && <ServiceFeeCard establishmentId={selectedId} />}
       </main>
     </div>
   );

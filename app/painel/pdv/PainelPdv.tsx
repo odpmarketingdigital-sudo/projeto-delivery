@@ -7,12 +7,14 @@ import {
   type InStoreOrderLine,
 } from "@/app/painel/mesas/InStoreProductModal";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import { halfHalfFlavorsLabel } from "@/lib/halfHalf";
 import { buildMenuOptionGroups } from "@/lib/optionGroups";
 import { requestOrderPrint } from "@/lib/printClient";
 import {
   IN_STORE_PAYMENT_OPTIONS,
   inStoreCardType,
   normalizeInStorePaymentMethod,
+  paymentMethodLabel,
   type InStorePaymentMethod,
 } from "@/lib/paymentLabels";
 import {
@@ -29,6 +31,7 @@ import {
   isPdvAddressComplete,
   parsePdvMoneyInput,
   pdvChannelRequiresAddress,
+  planPdvPartialPayment,
   planPdvPayments,
   resolvePdvCardBrand,
   roundCurrency,
@@ -41,12 +44,20 @@ import type {
   MenuAddon,
   MenuAddonGroup,
   MenuProduct,
+  PanelOrderItem,
   PdvCheckoutResult,
+  PdvPartialPaymentResult,
+  PdvPartialSale,
+  PdvPartialSalesResponse,
   RestaurantTable,
 } from "@/lib/types";
 import { PdvCashHistory } from "./PdvCashHistory";
 import { PdvCashPanel, type PdvCashAction } from "./PdvCashPanel";
 import { PdvOpenTablesModal } from "./PdvOpenTables";
+import {
+  PdvPartialPaymentPanel,
+  type PdvPartialPaymentSnapshot,
+} from "./PdvPartialPaymentPanel";
 import {
   PdvReceiptPortal,
   type PdvReceiptData,
@@ -62,10 +73,15 @@ import {
  * o cupom **não fiscal** na térmica.
  *
  * Quem manda nos números é o servidor:
- *  - `POST /api/pdv/checkout` remonta os itens pelo banco
- *    (`lib/inStoreOrderItems`), recalcula desconto e pagamentos
- *    (`lib/pdv`) e devolve `PdvCheckoutResult` — o total exibido aqui é só
- *    pré-visualização (as mesmas funções puras de `lib/pdv`, então bate);
+ *  - `POST /api/pdv/checkout` (modo **Pagar tudo**) remonta os itens pelo banco
+ *    (`lib/inStoreOrderItems`), recalcula desconto e pagamentos (`lib/pdv`) e
+ *    devolve `PdvCheckoutResult` — o total exibido aqui é só pré-visualização
+ *    (as mesmas funções puras de `lib/pdv`, então bate);
+ *  - `POST /api/pdv/payments` (modo **Pagamento parcial / dividir**) registra
+ *    UMA parcela por vez (cria o pedido na primeira com as mesmas regras do
+ *    checkout e grava `payment_status = "parcial"`); cada parcela entra no caixa
+ *    com a sua forma de pagamento e o pedido só vira `pago` quando o saldo zera.
+ *    `GET /api/pdv/payments` lista as vendas parcialmente pagas para retomar;
  *  - `POST /api/cash-register` abre/fecha o turno e lança sangria/suprimento;
  *    sem caixa aberto a venda continua (a resposta traz `cash_warning`).
  *
@@ -152,6 +168,136 @@ function rowCardBrand(row: PdvPaymentRow): string | null {
   return resolvePdvCardBrand(row.cardBrandOption, row.cardBrandCustom);
 }
 
+/** Modo de recebimento do PDV: tudo de uma vez ou em parcelas. */
+type PdvPaymentMode = "full" | "partial";
+
+/** Opções do seletor "Pagar tudo" x "Pagamento parcial / dividir". */
+const PDV_PAYMENT_MODE_OPTIONS: ReadonlyArray<{
+  value: PdvPaymentMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "full",
+    label: "Pagar tudo",
+    hint: "Receba a venda inteira de uma vez (uma ou várias formas no mesmo recebimento).",
+  },
+  {
+    value: "partial",
+    label: "Pagamento parcial / dividir",
+    hint: "Receba uma parte agora (ex.: R$ 30 em dinheiro + R$ 70 no crédito depois). Cada parcela entra no caixa com a sua forma.",
+  },
+];
+
+/**
+ * Venda em pagamento parcial na tela (criada na primeira parcela e mantida até
+ * o saldo zerar). Quando vem do carrinho, `lines` é o snapshot do cupom; quando
+ * é retomada da lista de abertos (`GET /api/pdv/payments`), os itens vêm do
+ * próprio pedido gravado no banco.
+ */
+interface PdvPartialSaleSnapshot {
+  orderId: string;
+  orderNumber: string;
+  senha: string | null;
+  createdAt: string;
+  serviceChannel: string;
+  tableLabel: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  deliveryAddress: string | null;
+  notes: string | null;
+  lines: PdvReceiptLine[];
+  subtotal: number;
+  discount: number;
+  deliveryFee: number;
+  total: number;
+  paidTotal: number;
+  remainingTotal: number;
+  payments: PdvPartialPaymentSnapshot[];
+}
+
+/** Linhas do cupom a partir do carrinho (snapshot na hora do recebimento). */
+function receiptLinesFromCart(lines: PdvCartLine[]): PdvReceiptLine[] {
+  return lines.map((line) => ({
+    name: line.name,
+    quantity: line.quantity,
+    unitPrice: lineUnitPrice(line),
+    addons: line.addons.map((addon) => ({
+      name: addon.name,
+      price: Number(addon.price) || 0,
+    })),
+    halfHalfLabel:
+      line.halfHalfFlavorIds.length === 2 ? line.halfHalfLabel : null,
+    notes: line.notes.trim() ? line.notes.trim() : null,
+  }));
+}
+
+/** Linhas do cupom a partir dos itens gravados no pedido (venda retomada). */
+function receiptLinesFromOrderItems(items: PanelOrderItem[]): PdvReceiptLine[] {
+  return items.map((item) => {
+    const flavors = item.half_half?.flavors ?? [];
+    return {
+      name: item.name,
+      quantity: Number(item.quantity) || 0,
+      unitPrice: Number(item.unit_price) || 0,
+      addons: (item.addons ?? []).map((addon) => ({
+        name: addon.name,
+        price: Number(addon.price) || 0,
+      })),
+      halfHalfLabel:
+        flavors.length === 2 ? halfHalfFlavorsLabel(flavors) : null,
+      notes: item.notes?.trim() ? item.notes.trim() : null,
+    };
+  });
+}
+
+/** Itens do pedido recriados como linhas do carrinho (exibição travada). */
+function cartLinesFromOrderItems(items: PanelOrderItem[]): PdvCartLine[] {
+  return items.map((item, index) => {
+    const addons = (item.addons ?? []).map((addon) => ({
+      id: addon.id,
+      name: addon.name,
+      price: Number(addon.price) || 0,
+    }));
+    const addonsTotal = addons.reduce((sum, addon) => sum + addon.price, 0);
+    const unitPrice = Number(item.unit_price) || 0;
+    const flavors = item.half_half?.flavors ?? [];
+    return {
+      key: `parcial-${index}-${item.product_id ?? "item"}`,
+      productId: item.product_id ?? "",
+      name: item.name,
+      price: roundCurrency(Math.max(0, unitPrice - addonsTotal)),
+      quantity: Number(item.quantity) || 0,
+      addonIds: addons.map((addon) => addon.id),
+      addons,
+      halfHalfFlavorIds: flavors.map((flavor) => flavor.id),
+      halfHalfLabel: flavors.length === 2 ? halfHalfFlavorsLabel(flavors) : "",
+      notes: item.notes ?? "",
+    };
+  });
+}
+
+/** Parcelas da resposta da API no formato da tela. */
+function partialPaymentsFromApi(
+  payments: PdvPartialPaymentResult["payments"]
+): PdvPartialPaymentSnapshot[] {
+  return payments.map((payment) => ({
+    method: normalizeInStorePaymentMethod(payment.method),
+    amount: roundCurrency(Number(payment.amount) || 0),
+    cardType: payment.card_type,
+    cardBrand: payment.card_brand,
+    cashReceived:
+      payment.cash_received === null || payment.cash_received === undefined
+        ? null
+        : roundCurrency(Number(payment.cash_received) || 0),
+    changeAmount:
+      payment.change_amount === null || payment.change_amount === undefined
+        ? null
+        : roundCurrency(Number(payment.change_amount) || 0),
+    createdAt: payment.created_at,
+  }));
+}
+
 export function PainelPdv() {
   const {
     establishments,
@@ -180,6 +326,37 @@ export function PainelPdv() {
   const [discountType, setDiscountType] = useState<PdvDiscountType>("value");
   const [discountInput, setDiscountInput] = useState("");
   const [payments, setPayments] = useState<PdvPaymentRow[]>(initialPaymentRows);
+  /**
+   * Modo de recebimento: `full` = "Pagar tudo" (fluxo rápido de sempre) e
+   * `partial` = "Pagamento parcial / dividir" (uma parcela por vez até zerar).
+   */
+  const [paymentMode, setPaymentMode] = useState<PdvPaymentMode>("full");
+  /** Venda em pagamento parcial em andamento (`null` = nenhuma). */
+  const [partialSale, setPartialSale] = useState<PdvPartialSaleSnapshot | null>(
+    null
+  );
+  /**
+   * Valor a receber AGORA no modo parcial (texto do campo, ex.: "30,00").
+   * `null` = ainda não digitado: o campo mostra o restante (`partialAmountValue`).
+   */
+  const [partialAmountInput, setPartialAmountInput] = useState<string | null>(
+    null
+  );
+  /** Forma de pagamento da parcela atual. */
+  const [partialMethod, setPartialMethod] =
+    useState<InStorePaymentMethod>("dinheiro");
+  /** Bandeira do cartão da parcela (mesmo seletor do "Pagar tudo"). */
+  const [partialCardBrandOption, setPartialCardBrandOption] =
+    useState(PDV_CARD_BRAND_NONE);
+  const [partialCardBrandCustom, setPartialCardBrandCustom] = useState("");
+  /** Dinheiro entregue na parcela em dinheiro (para calcular o troco). */
+  const [partialCashInput, setPartialCashInput] = useState("");
+  /** Vendas com pagamento parcial em aberto da loja (retomar recebimento). */
+  const [openPartials, setOpenPartials] = useState<PdvPartialSale[]>([]);
+  const [isLoadingPartials, setIsLoadingPartials] = useState(false);
+  const [partialsError, setPartialsError] = useState<string | null>(null);
+  const [partialsMigrationRequired, setPartialsMigrationRequired] =
+    useState(false);
   const [customerName, setCustomerName] = useState("");
   const [notes, setNotes] = useState("");
   /** `false` = item pronto na hora (não vai para a cozinha). */
@@ -345,6 +522,50 @@ export function PainelPdv() {
     };
   }, [selectedId, fetchTables]);
 
+  /**
+   * Vendas com pagamento parcial em aberto (`GET /api/pdv/payments`): alimenta
+   * a lista "continuar recebimento" e o contador do modo parcial.
+   */
+  const fetchOpenPartials = useCallback(async () => {
+    if (!selectedId) return;
+    setIsLoadingPartials(true);
+    try {
+      const res = await fetch(
+        `/api/pdv/payments?establishment_id=${encodeURIComponent(selectedId)}`,
+        { cache: "no-store" }
+      );
+      const data = (await res.json().catch(() => ({}))) as
+        | (PdvPartialSalesResponse & { error?: string })
+        | { error?: string };
+      if (!res.ok) {
+        throw new Error(
+          ("error" in data && data.error) ||
+            "Falha ao carregar os pagamentos parciais."
+        );
+      }
+      const payload = data as PdvPartialSalesResponse;
+      setOpenPartials(payload.sales ?? []);
+      setPartialsMigrationRequired(payload.migration_required === true);
+      setPartialsError(null);
+    } catch (err) {
+      setOpenPartials([]);
+      setPartialsError(err instanceof Error ? err.message : "Erro inesperado.");
+    } finally {
+      setIsLoadingPartials(false);
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    (async () => {
+      if (active) await fetchOpenPartials();
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedId, fetchOpenPartials]);
+
   /** Nome da loja para o cabeçalho do cupom. */
   const establishmentName = useMemo(
     () => establishments.find((est) => est.id === selectedId)?.name ?? "",
@@ -466,6 +687,46 @@ export function PainelPdv() {
   /** Comanda lançada na mesa não pede forma de pagamento agora. */
   const showPayments = !(channel === "table" && payOnAccount);
 
+  // ---- Pagamento parcial (uma parcela por vez) ------------------------------
+  /** `true` enquanto há uma venda em pagamento parcial aberta na tela. */
+  const isPartialLocked = partialSale !== null;
+  /** Totais exibidos: a venda em parcial manda (o carrinho fica travado). */
+  const effectiveSubtotal = partialSale ? partialSale.subtotal : subtotal;
+  const effectiveDiscount = partialSale ? partialSale.discount : discount;
+  const effectiveDeliveryFee = partialSale ? partialSale.deliveryFee : deliveryFee;
+  const effectiveTotal = partialSale ? partialSale.total : total;
+  /** Total / já pago / restante exibidos no modo parcial. */
+  const partialTotal = partialSale ? partialSale.total : total;
+  const partialPaid = partialSale ? partialSale.paidTotal : 0;
+  const partialRemaining = partialSale ? partialSale.remainingTotal : total;
+  const paymentModeOption = PDV_PAYMENT_MODE_OPTIONS.find(
+    (option) => option.value === paymentMode
+  );
+  /** Bandeira efetiva da parcela (só faz sentido no cartão). */
+  const partialCardBrand = inStoreCardType(partialMethod)
+    ? resolvePdvCardBrand(partialCardBrandOption, partialCardBrandCustom)
+    : null;
+  /**
+   * Texto exibido no campo "Valor a receber agora": o que o operador digitou
+   * ou, enquanto não digitou, o restante (acompanha o saldo automaticamente —
+   * troca para o modo parcial, item novo no carrinho, parcela recebida).
+   */
+  const partialAmountValue =
+    partialAmountInput ?? formatPdvMoneyInput(partialRemaining);
+  /** Pré-visualização da parcela com as MESMAS regras do servidor. */
+  const partialPlan = useMemo(
+    () =>
+      planPdvPartialPayment(
+        {
+          amount: partialAmountValue,
+          method: partialMethod,
+          cashReceived: partialCashInput,
+        },
+        partialRemaining
+      ),
+    [partialAmountValue, partialMethod, partialCashInput, partialRemaining]
+  );
+
   // ---- Ações do carrinho -------------------------------------------------
   const handleAddLine = useCallback((line: InStoreOrderLine) => {
     setLines((prev) => [
@@ -497,6 +758,12 @@ export function PainelPdv() {
     setDiscountType("value");
     setDiscountInput("");
     setPayments(initialPaymentRows());
+    setPaymentMode("full");
+    setPartialSale(null);
+    setPartialAmountInput(null);
+    setPartialCashInput("");
+    setPartialCardBrandOption(PDV_CARD_BRAND_NONE);
+    setPartialCardBrandCustom("");
     setCustomerName("");
     setCustomerPhone("");
     setAddress(emptyPdvAddress);
@@ -592,6 +859,316 @@ export function PainelPdv() {
     },
     [total]
   );
+
+  // ---- Pagamento parcial (registrar parcela / retomar / sair) --------------
+  /**
+   * Registra UMA parcela do pagamento parcial (`POST /api/pdv/payments`).
+   *
+   * Sem venda aberta (`partialSale` nulo), o servidor cria o pedido na primeira
+   * parcela com as mesmas regras do checkout; nas seguintes manda o `order_id`
+   * e só o valor/forma da parcela. Quando o saldo zera (`settled`), a venda é
+   * quitada, o cupom final é montado com TODAS as parcelas e o carrinho é
+   * limpo; antes disso o pedido fica com `payment_status = 'parcial'`.
+   */
+  const handleRegisterPartialPayment = useCallback(async () => {
+    if (!selectedId || isSubmitting) return;
+    if (partialPlan.error) {
+      setSubmitError(partialPlan.error);
+      return;
+    }
+    if (!partialSale) {
+      if (lines.length === 0) {
+        setSubmitError("Adicione ao menos um item à venda.");
+        return;
+      }
+      if (channel === "delivery") {
+        if (!customerName.trim()) {
+          setSubmitError("Informe o nome do cliente para a entrega.");
+          return;
+        }
+        if (!customerPhone.trim()) {
+          setSubmitError("Informe o telefone do cliente para a entrega.");
+          return;
+        }
+        if (!isPdvAddressComplete(address)) {
+          setSubmitError("Informe o endereço de entrega (rua, número e bairro).");
+          return;
+        }
+      }
+      if (channel === "table" && !tableId) {
+        setSubmitError("Selecione a mesa que vai receber o pedido.");
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/pdv/payments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          establishment_id: selectedId,
+          ...(partialSale
+            ? { order_id: partialSale.orderId }
+            : {
+                items: lines.map((line) => ({
+                  productId: line.productId,
+                  quantity: line.quantity,
+                  addonIds: line.addonIds,
+                  // Meio a meio só é enviado com os DOIS sabores (a API revalida).
+                  ...(line.halfHalfFlavorIds.length === 2
+                    ? { halfHalfFlavorIds: line.halfHalfFlavorIds }
+                    : {}),
+                  notes: line.notes,
+                })),
+                discount_type: discountType,
+                discount_value: discountValue,
+                service_channel: channel,
+                customer_name: customerName.trim(),
+                customer_phone: requiresAddress ? customerPhone.trim() : "",
+                customer_address: requiresAddress ? address : null,
+                delivery_fee: requiresAddress ? deliveryFee : 0,
+                table_id: channel === "table" ? tableId : undefined,
+                // Venda parcial nunca vai para a comanda da mesa.
+                payment_on_account: false,
+                notes: notes.trim(),
+                send_to_kitchen: sendToKitchen,
+              }),
+          payment_method: partialMethod,
+          amount: partialPlan.amount,
+          ...(partialPlan.cashReceived !== null
+            ? { cash_received: partialPlan.cashReceived }
+            : {}),
+          ...(partialCardBrand ? { card_brand: partialCardBrand } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as
+        | (PdvPartialPaymentResult & { error?: string })
+        | { error?: string };
+      if (!res.ok) {
+        throw new Error(
+          ("error" in data && data.error) ||
+            "Falha ao registrar o pagamento parcial."
+        );
+      }
+      const result = data as PdvPartialPaymentResult;
+      const payments = partialPaymentsFromApi(result.payments ?? []);
+      const linesSnapshot = partialSale
+        ? partialSale.lines
+        : receiptLinesFromCart(lines);
+      const addressText = result.customer_address
+        ? formatPdvAddress(result.customer_address) || null
+        : null;
+      const snapshot: PdvPartialSaleSnapshot = {
+        orderId: result.order_id,
+        orderNumber: result.order_number,
+        senha: result.senha ?? partialSale?.senha ?? null,
+        createdAt: result.created_at,
+        serviceChannel: result.service_channel,
+        tableLabel: result.table_label,
+        customerName: result.customer_name,
+        customerPhone: result.customer_phone,
+        deliveryAddress: addressText,
+        notes: result.notes,
+        lines: linesSnapshot,
+        subtotal: result.subtotal,
+        discount: result.discount,
+        deliveryFee: result.delivery_fee,
+        total: result.total,
+        paidTotal: result.paid_total,
+        remainingTotal: result.remaining_total,
+        payments,
+      };
+
+      // Próxima parcela: valor volta a "restante" (ou é limpo ao quitar) e
+      // forma/bandeira voltam ao padrão.
+      setPartialAmountInput(null);
+      setPartialCashInput("");
+      setPartialCardBrandOption(PDV_CARD_BRAND_NONE);
+      setPartialCardBrandCustom("");
+      void fetchCash();
+
+      if (result.settled) {
+        // Saldo zerado: venda quitada — cupom final com as parcelas + limpeza.
+        const totalChange = roundCurrency(
+          payments.reduce((sum, p) => sum + (p.changeAmount ?? 0), 0)
+        );
+        const received = roundCurrency(result.total + totalChange);
+        setLastSale({
+          orderId: result.order_id,
+          orderNumber: result.order_number,
+          senha: snapshot.senha,
+          createdAt: result.created_at,
+          serviceChannel: result.service_channel,
+          tableLabel: result.table_label,
+          // O dinheiro já entrou: o cupom sai como quitado mesmo que a baixa
+          // do pedido tenha falhado (`settle_warning` avisa no feedback).
+          paymentStatus: "pago",
+          customerName: result.customer_name,
+          customerPhone: result.customer_phone,
+          deliveryAddress: addressText,
+          notes: result.notes,
+          lines: linesSnapshot,
+          subtotal: result.subtotal,
+          discount: result.discount,
+          deliveryFee: result.delivery_fee,
+          total: result.total,
+          payments: payments.map((payment) => ({
+            method: payment.method,
+            amount: payment.amount,
+            cardType: payment.cardType,
+            cardBrand: payment.cardBrand,
+          })),
+          received,
+          change: totalChange,
+          changeFor: totalChange > 0 ? received : null,
+          cashWarning: result.cash_warning,
+        });
+        const agentQueued = result.print_queued === true;
+        setFeedback(
+          `${snapshot.senha ? `Senha ${snapshot.senha} · ` : ""}Venda ${
+            result.order_number
+          } quitada em ${payments.length} pagamento(s) · ${formatPdvCurrency(
+            result.total
+          )}${
+            totalChange > 0 ? ` · troco ${formatPdvCurrency(totalChange)}` : ""
+          }${result.settle_warning ? ` · ${result.settle_warning}` : ""}${
+            result.cash_warning ? ` · ${result.cash_warning}` : ""
+          }${agentQueued ? " · cupom na fila ESC/POS" : ""}`
+        );
+        resetSale();
+        void fetchOpenPartials();
+        if (autoPrint && !agentQueued) {
+          window.setTimeout(() => {
+            window.print();
+          }, 300);
+        }
+      } else {
+        setPartialSale(snapshot);
+        setFeedback(
+          `Recebido ${formatPdvCurrency(result.paid_now)} em ${paymentMethodLabel(
+            result.payment_method,
+            null,
+            result.card_brand,
+            result.card_type
+          )}${
+            result.change > 0
+              ? ` (troco ${formatPdvCurrency(result.change)})`
+              : ""
+          } · restam ${formatPdvCurrency(
+            result.remaining_total
+          )} · venda ${result.order_number} parcialmente paga.${
+            result.cash_warning ? ` ${result.cash_warning}` : ""
+          }`
+        );
+        void fetchOpenPartials();
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Erro inesperado.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [
+    selectedId,
+    isSubmitting,
+    partialPlan,
+    partialSale,
+    partialMethod,
+    partialCardBrand,
+    lines,
+    channel,
+    customerName,
+    customerPhone,
+    address,
+    requiresAddress,
+    deliveryFee,
+    tableId,
+    discountType,
+    discountValue,
+    notes,
+    sendToKitchen,
+    resetSale,
+    fetchCash,
+    fetchOpenPartials,
+    autoPrint,
+  ]);
+
+  /**
+   * Retoma uma venda com pagamento parcial em aberto (`GET /api/pdv/payments`):
+   * o carrinho passa a exibir os itens do pedido (travado) e o modo vira
+   * "Pagamento parcial / dividir" com o saldo restante.
+   */
+  const resumePartialSale = useCallback((sale: PdvPartialSale) => {
+    setPaymentMode("partial");
+    setPartialAmountInput(null);
+    // Reflete no formulário (travado) o que está gravado no pedido: canal,
+    // cliente, desconto e taxa — assim os totais do carrinho batem com a venda.
+    setChannel(
+      PDV_SERVICE_CHANNEL_OPTIONS.find(
+        (option) => option.value === sale.service_channel
+      )?.value ?? "counter"
+    );
+    setCustomerName(sale.customer_name ?? "");
+    setCustomerPhone(sale.customer_phone ?? "");
+    setNotes(sale.notes ?? "");
+    setDiscountType("value");
+    setDiscountInput(sale.discount > 0 ? formatPdvMoneyInput(sale.discount) : "");
+    setDeliveryFeeInput(
+      sale.delivery_fee > 0 ? formatPdvMoneyInput(sale.delivery_fee) : ""
+    );
+    setPartialSale({
+      orderId: sale.order_id,
+      orderNumber: sale.order_number,
+      senha: sale.senha,
+      createdAt: sale.created_at,
+      serviceChannel: sale.service_channel,
+      tableLabel: sale.table_label,
+      customerName: sale.customer_name,
+      customerPhone: sale.customer_phone,
+      deliveryAddress: sale.customer_address
+        ? formatPdvAddress(sale.customer_address) || null
+        : null,
+      notes: sale.notes,
+      lines: receiptLinesFromOrderItems(sale.items ?? []),
+      subtotal: sale.subtotal,
+      discount: sale.discount,
+      deliveryFee: sale.delivery_fee,
+      total: sale.total,
+      paidTotal: sale.paid_total,
+      remainingTotal: sale.remaining_total,
+      payments: partialPaymentsFromApi(sale.payments ?? []),
+    });
+    setLines(cartLinesFromOrderItems(sale.items ?? []));
+    setSubmitError(null);
+    setFeedback(
+      `Venda ${sale.order_number} retomada · já pago ${formatPdvCurrency(
+        sale.paid_total
+      )} · restam ${formatPdvCurrency(sale.remaining_total)}.`
+    );
+  }, []);
+
+  /**
+   * Encerra a tela de uma venda parcialmente paga sem quitá-la: o pedido fica
+   * com `payment_status = 'parcial'` ("Parcialmente pago") e o que já entrou no
+   * caixa permanece — a venda continua na lista de parciais em aberto.
+   */
+  const handleLeavePartialSale = useCallback(() => {
+    if (!partialSale) return;
+    const pending = partialSale;
+    resetSale();
+    void fetchOpenPartials();
+    setFeedback(
+      `Venda ${pending.orderNumber} ficou PARCIALMENTE PAGA: ${formatPdvCurrency(
+        pending.paidTotal
+      )} recebidos de ${formatPdvCurrency(
+        pending.total
+      )} · restam ${formatPdvCurrency(
+        pending.remainingTotal
+      )}. Status do pedido: "Parcialmente pago" — retome em "Pagamentos parciais em aberto".`
+    );
+  }, [partialSale, resetSale, fetchOpenPartials]);
 
   // ---- Caixa (abrir / sangria / suprimento / fechar) ---------------------
   /**
@@ -719,18 +1296,7 @@ export function PainelPdv() {
       const result = data as PdvCheckoutResult;
 
       // Snapshot do carrinho ANTES de limpar, para o cupom (e a reimpressão).
-      const receiptLines: PdvReceiptLine[] = lines.map((line) => ({
-        name: line.name,
-        quantity: line.quantity,
-        unitPrice: lineUnitPrice(line),
-        addons: line.addons.map((addon) => ({
-          name: addon.name,
-          price: Number(addon.price) || 0,
-        })),
-        halfHalfLabel:
-          line.halfHalfFlavorIds.length === 2 ? line.halfHalfLabel : null,
-        notes: line.notes.trim() ? line.notes.trim() : null,
-      }));
+      const receiptLines = receiptLinesFromCart(lines);
 
       setLastSale({
         orderId: result.order_id,
@@ -869,9 +1435,9 @@ export function PainelPdv() {
             </h1>
             <p className="mt-1 text-sm text-slate-600">
               Escolha o canal (balcão, retirada, delivery ou mesa), monte o
-              carrinho no cardápio, divida o recebimento entre as formas de
-              pagamento (com bandeira do cartão), calcule o troco e imprima o
-              cupom não fiscal na térmica.
+              carrinho no cardápio, receba tudo de uma vez ou em pagamentos
+              parciais/múltiplas formas (com bandeira do cartão), calcule o
+              troco e imprima o cupom não fiscal na térmica.
             </p>
           </div>
 
@@ -1052,7 +1618,8 @@ export function PainelPdv() {
                       <button
                         type="button"
                         onClick={() => setConfiguring(product)}
-                        className="group flex h-full w-full flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition duration-150 hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-1 active:translate-y-0"
+                        disabled={isPartialLocked}
+                        className="group flex h-full w-full flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition duration-150 hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-1 active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:shadow-none"
                       >
                         <span className="line-clamp-2 text-sm font-semibold leading-snug text-slate-900 transition group-hover:text-emerald-800">
                           {product.name}
@@ -1118,6 +1685,7 @@ export function PainelPdv() {
                   Toque em um item do cardápio para começar a venda.
                 </p>
               ) : (
+                <fieldset disabled={isPartialLocked} className="min-w-0">
                 <ul className="space-y-2">
                   {lines.map((line) => (
                     <li
@@ -1192,11 +1760,15 @@ export function PainelPdv() {
                     </li>
                   ))}
                 </ul>
+                </fieldset>
               )}
             </div>
 
             {/* ---- Canal & cliente / endereço / mesa ---- */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <fieldset
+              disabled={isPartialLocked}
+              className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3 disabled:opacity-70"
+            >
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Canal de atendimento
@@ -1424,11 +1996,11 @@ export function PainelPdv() {
                 </div>
               )}
               </div>
-            </div>
+            </fieldset>
 
             {/* ---- Desconto & pagamento ---- */}
             <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <div>
+              <fieldset disabled={isPartialLocked} className="min-w-0">
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Desconto
                 </p>
@@ -1459,7 +2031,7 @@ export function PainelPdv() {
                     className={`w-full tabular-nums ${PDV_FIELD_CLASS}`}
                   />
                 </div>
-              </div>
+              </fieldset>
 
               {/* ---- Pagamento (a comanda da mesa pode ficar para o fechamento) ---- */}
               {showPayments && (
@@ -1467,6 +2039,60 @@ export function PainelPdv() {
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     Pagamento
                   </p>
+
+                  {/* Seletor: "Pagar tudo" (rápido) x "Pagamento parcial / dividir" */}
+                  <div
+                    role="group"
+                    aria-label="Modo de pagamento"
+                    className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+                  >
+                    {PDV_PAYMENT_MODE_OPTIONS.map((option) => {
+                      const active = paymentMode === option.value;
+                      const locked = isPartialLocked && option.value === "full";
+                      // Sem valor a receber (carrinho vazio/cortesia) não há
+                      // parcela para registrar: fecha pelo "Pagar tudo".
+                      const noValue =
+                        option.value === "partial" &&
+                        !partialSale &&
+                        total <= 0;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => {
+                            setPaymentMode(option.value);
+                            // Novo modo: o campo "Valor a receber agora" volta
+                            // a acompanhar o restante e o troco é limpo.
+                            setPartialAmountInput(null);
+                            setPartialCashInput("");
+                          }}
+                          disabled={locked || noValue || isSubmitting}
+                          aria-pressed={active}
+                          className={`flex min-h-9 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-center text-[11px] font-semibold leading-tight transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            active
+                              ? "bg-white text-slate-900 shadow"
+                              : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          {option.label}
+                          {option.value === "partial" &&
+                            openPartials.length > 0 && (
+                              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[10px] font-bold tabular-nums text-amber-800 ring-1 ring-inset ring-amber-200">
+                                {openPartials.length}
+                              </span>
+                            )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {paymentModeOption && (
+                    <p className="text-[11px] leading-snug text-slate-500">
+                      {paymentModeOption.hint}
+                    </p>
+                  )}
+
+                  {paymentMode === "full" ? (
+                    <>
                   <ul className="space-y-2">
                     {payments.map((row) => (
                       <li
@@ -1593,6 +2219,50 @@ export function PainelPdv() {
               >
                 + outra forma de pagamento
               </button>
+                    </>
+                  ) : (
+                    <PdvPartialPaymentPanel
+                      total={partialTotal}
+                      paid={partialPaid}
+                      remaining={partialRemaining}
+                      sale={
+                        partialSale
+                          ? {
+                              orderNumber: partialSale.orderNumber,
+                              senha: partialSale.senha,
+                              payments: partialSale.payments,
+                            }
+                          : null
+                      }
+                      plan={partialPlan}
+                      amountInput={partialAmountValue}
+                      onAmountChange={setPartialAmountInput}
+                      method={partialMethod}
+                      onMethodChange={(method) => {
+                        setPartialMethod(method);
+                        if (!inStoreCardType(method)) {
+                          setPartialCardBrandOption(PDV_CARD_BRAND_NONE);
+                          setPartialCardBrandCustom("");
+                        }
+                      }}
+                      cardBrandOption={partialCardBrandOption}
+                      onCardBrandOptionChange={setPartialCardBrandOption}
+                      cardBrandCustom={partialCardBrandCustom}
+                      onCardBrandCustomChange={setPartialCardBrandCustom}
+                      cashInput={partialCashInput}
+                      onCashChange={setPartialCashInput}
+                      onRegister={() => void handleRegisterPartialPayment()}
+                      isSubmitting={isSubmitting}
+                      isCartEmpty={lines.length === 0}
+                      openSales={openPartials}
+                      isLoadingOpenSales={isLoadingPartials}
+                      openSalesError={partialsError}
+                      migrationRequired={partialsMigrationRequired}
+                      onResume={resumePartialSale}
+                      onLeave={handleLeavePartialSale}
+                      disabled={!selectedId}
+                    />
+                  )}
             </div>
             )}
             </div>
@@ -1602,30 +2272,32 @@ export function PainelPdv() {
               <div className="flex items-center justify-between gap-3 text-slate-600">
                 <dt>Subtotal</dt>
                 <dd className="font-medium tabular-nums text-slate-800">
-                  {formatPdvCurrency(subtotal)}
+                  {formatPdvCurrency(effectiveSubtotal)}
                 </dd>
               </div>
-              {discount > 0 && (
+              {effectiveDiscount > 0 && (
                 <div className="flex items-center justify-between gap-3 text-emerald-700">
                   <dt>Desconto</dt>
                   <dd className="font-medium tabular-nums">
-                    -{formatPdvCurrency(discount)}
+                    -{formatPdvCurrency(effectiveDiscount)}
                   </dd>
                 </div>
               )}
-              {deliveryFee > 0 && (
+              {effectiveDeliveryFee > 0 && (
                 <div className="flex items-center justify-between gap-3 text-slate-600">
                   <dt>Taxa de entrega</dt>
                   <dd className="font-medium tabular-nums text-slate-800">
-                    {formatPdvCurrency(deliveryFee)}
+                    {formatPdvCurrency(effectiveDeliveryFee)}
                   </dd>
                 </div>
               )}
               <div className="mt-1 flex items-center justify-between gap-3 border-t border-slate-200 pt-2 text-base font-bold text-slate-900">
                 <dt>Total</dt>
-                <dd className="tabular-nums">{formatPdvCurrency(total)}</dd>
+                <dd className="tabular-nums">
+                  {formatPdvCurrency(effectiveTotal)}
+                </dd>
               </div>
-              {planTotal > 0 && (
+              {paymentMode === "full" && planTotal > 0 && (
                 <>
                   <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
                     <dt>Recebido</dt>
@@ -1669,7 +2341,10 @@ export function PainelPdv() {
             </dl>
 
             {/* ---- Observação ---- */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <fieldset
+              disabled={isPartialLocked}
+              className="min-w-0 space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 disabled:opacity-70"
+            >
               <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Observações
               </p>
@@ -1695,7 +2370,7 @@ export function PainelPdv() {
                   </span>
                 </span>
               </label>
-            </div>
+            </fieldset>
 
             {cash && !cash.register && !cash.migration_required && (
               <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">
@@ -1703,42 +2378,46 @@ export function PainelPdv() {
               </p>
             )}
 
-            {plan.error && lines.length > 0 && (
+            {paymentMode === "full" && plan.error && lines.length > 0 && (
               <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-snug text-amber-800">
                 {plan.error}
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={() => void handleCheckout()}
-              disabled={isSubmitting || lines.length === 0 || hasPaymentShortfall}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-700 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                className="h-5 w-5 shrink-0"
+            {paymentMode === "full" && (
+              <button
+                type="button"
+                onClick={() => void handleCheckout()}
+                disabled={
+                  isSubmitting || lines.length === 0 || hasPaymentShortfall
+                }
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-700 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <path d="m5 12 4 4L19 6" />
-              </svg>
-              <span className="text-center leading-tight tabular-nums">
-                {isSubmitting
-                  ? "Finalizando…"
-                  : `Finalizar venda · ${formatPdvCurrency(total)}`}
-              </span>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-5 w-5 shrink-0"
+                >
+                  <path d="m5 12 4 4L19 6" />
+                </svg>
+                <span className="text-center leading-tight tabular-nums">
+                  {isSubmitting
+                    ? "Finalizando…"
+                    : `Finalizar venda · ${formatPdvCurrency(effectiveTotal)}`}
+                </span>
+              </button>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={resetSale}
-                disabled={lines.length === 0}
+                disabled={lines.length === 0 || isPartialLocked}
                 className="rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
               >
                 Limpar venda

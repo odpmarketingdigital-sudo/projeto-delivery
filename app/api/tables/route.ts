@@ -249,6 +249,7 @@ export async function GET(request: Request) {
   // nesta sessão — o cliente segue na mesa e o consumo continua somando até o
   // "Fechar conta" (regra central em `lib/tableSession.ts`).
   type SummaryRow = {
+    id?: string | null;
     table_id?: string | null;
     status?: string | null;
     created_at?: string | null;
@@ -274,12 +275,12 @@ export async function GET(request: Request) {
     }>
   ): Promise<SummaryRow[]> => {
     const full = await build(
-      "table_id, status, created_at, total, payment_status"
+      "id, table_id, status, created_at, total, payment_status"
     );
     if (!full.error) return (full.data ?? []) as SummaryRow[];
     if (!/payment_status/i.test(full.error.message ?? "")) return [];
 
-    const fallback = await build("table_id, status, created_at, total");
+    const fallback = await build("id, table_id, status, created_at, total");
     if (fallback.error) return [];
     return (fallback.data ?? []) as SummaryRow[];
   };
@@ -312,17 +313,60 @@ export async function GET(request: Request) {
     tables.map((table) => [table.id, table.session_started_at])
   );
 
+  // Cancelados e entregues de sessões anteriores ficam fora do total.
+  const sessionRows = [...inProgressRows, ...deliveredRows].filter((row) => {
+    const tableId = typeof row.table_id === "string" ? row.table_id : "";
+    if (!tableId) return false;
+    return belongsToTableSession(
+      row,
+      sessionStartedAtByTable.get(tableId) ?? null
+    );
+  });
+
+  // Pagamentos parciais já recebidos (`table_session_payments`, migração
+  // 20261207000001): abatem o "a receber" da mesa no card do PDV/Mesas. A
+  // consulta é tolerante a bases sem a migração — sem ela o resumo continua
+  // igual ao de antes (só `payment_status = pago` conta como recebido).
+  const partialPaidByOrder = new Map<string, number>();
+  const orderIds = sessionRows
+    .map((row) => (typeof row.id === "string" ? row.id : ""))
+    .filter((id) => id.length > 0);
+  if (orderIds.length > 0) {
+    const { data: partialData, error: partialError } = await adminClient
+      .from("table_session_payments")
+      .select("order_id, amount")
+      .in("order_id", orderIds);
+    if (!partialError) {
+      for (const row of (partialData ?? []) as Array<{
+        order_id?: string | null;
+        amount?: number | string | null;
+      }>) {
+        const orderId = typeof row.order_id === "string" ? row.order_id : "";
+        if (!orderId) continue;
+        partialPaidByOrder.set(
+          orderId,
+          roundCurrency(
+            (partialPaidByOrder.get(orderId) ?? 0) + (Number(row.amount) || 0)
+          )
+        );
+      }
+    }
+  }
+
   const summary = new Map<string, TableSessionSummary>();
-  for (const row of [...inProgressRows, ...deliveredRows]) {
+  for (const row of sessionRows) {
     const tableId = typeof row.table_id === "string" ? row.table_id : "";
     if (!tableId) continue;
-    // Cancelados e entregues de sessões anteriores ficam fora do total.
-    if (
-      !belongsToTableSession(row, sessionStartedAtByTable.get(tableId) ?? null)
-    ) {
-      continue;
-    }
+    const orderId = typeof row.id === "string" ? row.id : "";
     const value = Number(row.total) || 0;
+    const isPaidOrder = row.payment_status === "pago";
+    // Pedido marcado como pago vale o total; nos demais entra o que já foi
+    // recebido nos pagamentos parciais, limitado ao total do pedido.
+    const partialPaid = Math.min(
+      value,
+      partialPaidByOrder.get(orderId) ?? 0
+    );
+    const paidValue = isPaidOrder ? value : partialPaid;
     const current = summary.get(tableId) ?? {
       count: 0,
       total: 0,
@@ -331,9 +375,9 @@ export async function GET(request: Request) {
     };
     current.count += 1;
     current.total += value;
-    if (row.payment_status === "pago") {
+    current.paidTotal += paidValue;
+    if (isPaidOrder || (value > 0 && paidValue >= value - 0.005)) {
       current.paidCount += 1;
-      current.paidTotal += value;
     }
     summary.set(tableId, current);
   }
@@ -611,10 +655,15 @@ interface UpdateTableBody {
 interface OpenOrders {
   /** Todos os pedidos da comanda (em produção + entregues nesta sessão). */
   ids: string[];
-  /** Pedidos já marcados como pagos na comanda. */
+  /** Pedidos já quitados (marcados como pagos OU cobertos por pagamentos parciais). */
   paidIds: string[];
   /** Pedidos que ainda faltam receber (recebem a forma do caixa). */
   unpaidIds: string[];
+  /**
+   * Saldo AINDA a receber por pedido (`total - pagamentos parciais`), para o
+   * fechamento não lançar na gaveta o que já entrou em `POST /api/tables/payments`.
+   */
+  remainingByOrder: Record<string, number>;
 }
 
 /**
@@ -627,7 +676,10 @@ interface OpenOrders {
  *
  * A separação entre pagos e pendentes é o que permite **conta dividida**: ao
  * fechar a conta só os pendentes recebem a forma de pagamento escolhida no
- * caixa, e os já quitados seguem com a sua.
+ * caixa, e os já quitados seguem com a sua. Quem foi pago em
+ * `POST /api/tables/payments` (pagamento parcial por item/valor/cota) também
+ * conta como quitado — aquele recebimento já movimentou o caixa, então o
+ * fechamento só lança o saldo restante (`remainingByOrder`).
  */
 async function findSessionOrders(
   table: Pick<RestaurantTable, "id" | "session_started_at">
@@ -639,6 +691,7 @@ async function findSessionOrders(
     status?: string | null;
     created_at?: string | null;
     payment_status?: string | null;
+    total?: number | string | null;
   };
 
   const ordersQuery = (fields: string) =>
@@ -653,7 +706,7 @@ async function findSessionOrders(
       error: { message?: string } | null;
     }>
   ): Promise<{ rows: OrderRow[]; error: string | null }> => {
-    const full = await build("id, status, created_at, payment_status");
+    const full = await build("id, status, created_at, payment_status, total");
     if (!full.error) {
       return { rows: (full.data ?? []) as OrderRow[], error: null };
     }
@@ -664,7 +717,7 @@ async function findSessionOrders(
       };
     }
 
-    const fallback = await build("id, status, created_at");
+    const fallback = await build("id, status, created_at, total");
     if (fallback.error) {
       return {
         rows: [],
@@ -693,14 +746,56 @@ async function findSessionOrders(
 
   const rows = [...inProgress.rows, ...delivered.rows];
   const ids = rows.map((row) => String(row.id));
-  const paidIds = rows
-    .filter((row) => row.payment_status === "pago")
-    .map((row) => String(row.id));
+
+  // Pagamentos parciais já recebidos (`table_session_payments`, migração
+  // 20261207000001). Tolerante a bases sem a migração: sem ela não há parcial
+  // e o fechamento recalcula tudo como antes.
+  const partialByOrder = new Map<string, number>();
+  if (ids.length > 0) {
+    const { data: partialData, error: partialError } = await adminClient
+      .from("table_session_payments")
+      .select("order_id, amount")
+      .in("order_id", ids);
+    if (!partialError) {
+      for (const row of (partialData ?? []) as Array<{
+        order_id?: string | null;
+        amount?: number | string | null;
+      }>) {
+        const orderId = typeof row.order_id === "string" ? row.order_id : "";
+        if (!orderId) continue;
+        partialByOrder.set(
+          orderId,
+          roundCurrency(
+            (partialByOrder.get(orderId) ?? 0) + (Number(row.amount) || 0)
+          )
+        );
+      }
+    }
+  }
+
+  const remainingByOrder: Record<string, number> = {};
+  const paidIds: string[] = [];
+  for (const row of rows) {
+    const id = String(row.id);
+    const total = roundCurrency(Number(row.total) || 0);
+    const partialPaid = Math.min(total, partialByOrder.get(id) ?? 0);
+    const remaining = roundCurrency(Math.max(0, total - partialPaid));
+    remainingByOrder[id] = remaining;
+    // Pedido marcado como pago OU já coberto pelos pagamentos parciais: sai do
+    // saldo, não recebe a forma do caixa e não entra de novo na gaveta.
+    if (
+      (row.payment_status ?? "").trim().toLowerCase() === "pago" ||
+      remaining <= 0.005
+    ) {
+      paidIds.push(id);
+    }
+  }
 
   return {
     ids,
     paidIds,
     unpaidIds: ids.filter((id) => !paidIds.includes(id)),
+    remainingByOrder,
   };
 }
 
@@ -759,12 +854,17 @@ async function finalizeOrders(
  *
  * @param fallbackMethod Forma escolhida no caixa no fechamento; quando ausente,
  *   cada pedido mantém a forma com que foi lançado.
+ * @param remainingByOrder Saldo ainda a receber por pedido (`findSessionOrders`).
+ *   O que já foi recebido em `POST /api/tables/payments` (conta dividida) já
+ *   movimentou o caixa naquele momento — aqui entra só o que falta, evitando
+ *   lançar o mesmo consumo duas vezes na gaveta.
  * @returns Quantos pedidos foram lançados no caixa.
  */
 async function recordTableSaleInCash(
   establishmentId: string,
   orderIds: string[],
-  fallbackMethod: string | null
+  fallbackMethod: string | null,
+  remainingByOrder: Record<string, number> = {}
 ): Promise<number> {
   if (orderIds.length === 0) return 0;
 
@@ -791,13 +891,23 @@ async function recordTableSaleInCash(
 
   for (const row of rows) {
     const id = typeof row.id === "string" ? row.id : "";
-    const amount = roundCurrency(Number(row.total) || 0);
-    if (!id || amount <= 0) continue;
+    const total = roundCurrency(Number(row.total) || 0);
+    // Só entra na gaveta o saldo AINDA não recebido: o que já foi pago em
+    // `POST /api/tables/payments` (conta dividida) movimentou o caixa naquele
+    // recebimento. Sem `remainingByOrder`, vale o total do pedido (como antes).
+    const remaining = remainingByOrder[id];
+    const amount = roundCurrency(
+      typeof remaining === "number" ? Math.min(total, Math.max(0, remaining)) : total
+    );
+    if (!id || amount <= 0.005) continue;
+    const partiallyPaid = typeof remaining === "number" && amount < total - 0.005;
     sales.push({
       method: fallbackMethod ?? normalizeInStorePaymentMethod(row.payment_method),
       amount,
       order_id: id,
-      note: "Fechamento de conta de mesa",
+      note: partiallyPaid
+        ? "Saldo restante da conta de mesa (já houve pagamento parcial)"
+        : "Fechamento de conta de mesa",
     });
   }
   if (sales.length === 0) return 0;
@@ -822,6 +932,10 @@ async function recordTableSaleInCash(
  * conta" finaliza todos os pedidos abertos da mesa e volta o status para
  * `livre` — o `table_label` gravado em cada pedido continua intacto, então o
  * histórico segue identificável mesmo se a mesa for excluída depois.
+ *
+ * No fechamento, pedidos já recebidos em `POST /api/tables/payments` (conta
+ * dividida, inclusive com a taxa de garçom) são apenas finalizados: o caixa
+ * recebe só o saldo restante de cada pedido (`recordTableSaleInCash`).
  */
 export async function PUT(request: Request) {
   const guard = await requireMenuAccess();
@@ -893,6 +1007,8 @@ export async function PUT(request: Request) {
 
     // Pedidos ainda a receber (inclui os já entregues na mesa que não foram
     // quitados): finaliza, marca como pagos e grava a forma recebida no caixa.
+    // Pedidos cobertos por pagamentos parciais (`POST /api/tables/payments`)
+    // entram em `paidIds` e só são finalizados, sem nova movimentação de caixa.
     if (current.unpaidIds.length > 0) {
       const result = await finalizeOrders(current.unpaidIds, {
         payment_status: "pago",
@@ -916,10 +1032,13 @@ export async function PUT(request: Request) {
 
     // Vendas recebidas neste fechamento entram na gaveta do caixa do PDV
     // (best-effort: sem caixa aberto/migração pendente a mesa fecha igual).
+    // Só o saldo de cada pedido: a parte já recebida em
+    // `POST /api/tables/payments` já movimentou o caixa.
     const cashMovements = await recordTableSaleInCash(
       table.establishment_id,
       current.unpaidIds,
-      paymentMethod
+      paymentMethod,
+      current.remainingByOrder
     );
 
     // Encerra a sessão: `session_started_at` volta para null, então o próximo

@@ -20,18 +20,29 @@ import {
   buildBillItems,
   buildItemPayments,
   computeBillCharge,
+  computeServiceFeeCharge,
   isOrderPaid,
   nextPeopleAfterPartial,
+  normalizeServiceFeePercent,
   roundBillCurrency,
   type TableBillItem,
   type TablePaymentMode,
 } from "@/lib/tableBillSplit";
 import type { RestaurantTable, TableSessionOrder } from "@/lib/types";
+import { SwitchToggle } from "../components/SwitchToggle";
 
 /**
  * Recebimento da comanda de mesa com pagamento total, por item (inclusive
  * quantidade), valor livre e divisão por pessoa. Compartilhado entre o modal
  * "Mesas em aberto" do PDV e a gaveta da comanda (`/painel/mesas`).
+ *
+ * Taxa de garçom (opcional): o percentual vem da configuração da loja
+ * (`serviceFeePercent`, devolvido por `GET /api/tables/session`). O switch
+ * "Cobrar taxa de garçom" começa DESLIGADO e decide, recebimento a recebimento,
+ * se a taxa entra; quando ligado, a taxa é calculada sobre o consumo recebido
+ * agora (`charge`) e enviada POR FORA em `amount` — o servidor recalcula com o
+ * percentual vigente, registra em `table_session_payments` e lança
+ * consumo + taxa no caixa.
  */
 
 export interface TablePaymentModalProps {
@@ -46,6 +57,12 @@ export interface TablePaymentModalProps {
     amount: number;
   }>;
   establishmentName: string;
+  /** Percentual sugerido da taxa de garçom configurado na loja (`0` = desativada). */
+  serviceFeePercent?: number;
+  /** Taxa de garçom já recebida nesta sessão (informativo do modal). */
+  serviceFeeTotal?: number;
+  /** Forma de pagamento pré-selecionada ao abrir (o operador pode trocar). */
+  initialMethod?: InStorePaymentMethod;
   onClose: () => void;
   /** Chamado após cada pagamento aceito pelo servidor. */
   onPaid: (message: string, settled: boolean) => void | Promise<void>;
@@ -67,12 +84,15 @@ export function TablePaymentModal({
   paidTotal,
   itemPayments,
   establishmentName,
+  serviceFeePercent = 0,
+  serviceFeeTotal = 0,
+  initialMethod = "dinheiro",
   onClose,
   onPaid,
   busy = false,
 }: TablePaymentModalProps) {
   const [mode, setMode] = useState<TablePaymentMode>("total");
-  const [method, setMethod] = useState<InStorePaymentMethod>("dinheiro");
+  const [method, setMethod] = useState<InStorePaymentMethod>(initialMethod);
   const [customAmount, setCustomAmount] = useState("");
   const [people, setPeople] = useState(2);
   const [selectedQuantities, setSelectedQuantities] = useState<
@@ -81,16 +101,28 @@ export function TablePaymentModal({
   const [cashReceived, setCashReceived] = useState("");
   const [cardBrandOption, setCardBrandOption] = useState(PDV_CARD_BRAND_NONE);
   const [cardBrandCustom, setCardBrandCustom] = useState("");
+  // Switch "Cobrar taxa de garçom": começa desligado para nenhuma loja passar a
+  // cobrar sem querer; o operador liga quando for cobrar neste recebimento.
+  const [chargeServiceFee, setChargeServiceFee] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<{
     paid: number;
+    serviceFee: number;
+    serviceFeePercent: number;
+    totalReceived: number;
     remaining: number;
     method: InStorePaymentMethod;
     change: number | null;
   } | null>(null);
 
   const unpaidTotal = roundBillCurrency(Math.max(0, openTotal - paidTotal));
+
+  /** Percentual sugerido vindo da loja (`0` quando a taxa está desativada). */
+  const feePercent = normalizeServiceFeePercent(serviceFeePercent);
+  const feeAvailable = feePercent > 0;
+  /** Taxa já recebida nesta mesa (informativo). */
+  const feeAlreadyCharged = roundBillCurrency(Math.max(0, serviceFeeTotal));
 
   // Itens cobráveis: pedidos pagos e quantidades já Recebidas ficam de fora.
   const billItems = useMemo<TableBillItem[]>(() => {
@@ -128,8 +160,20 @@ export function TablePaymentModal({
   const cardBrand = isCard
     ? resolvePdvCardBrand(cardBrandOption, cardBrandCustom)
     : null;
+
+  // Taxa de garçom POR FORA do consumo: `charge` continua sendo o consumo
+  // recebido agora; `totalDue` é o que o cliente entrega (consumo + taxa).
+  const feeOn = chargeServiceFee && feeAvailable;
+  const feeCharge = computeServiceFeeCharge({
+    base: charge,
+    percent: feePercent,
+    applied: feeOn,
+  });
+  const totalDue = feeCharge.total;
+
   const cashValue = parsePdvMoneyInput(cashReceived);
-  const change = isCash && cashValue > charge ? roundBillCurrency(cashValue - charge) : 0;
+  const change =
+    isCash && cashValue > totalDue ? roundBillCurrency(cashValue - totalDue) : 0;
 
   const overBalance = charge > unpaidTotal + 0.005;
   const disabled = busy || isSubmitting || charge <= 0 || unpaidTotal <= 0 || overBalance;
@@ -146,8 +190,12 @@ export function TablePaymentModal({
       );
       return;
     }
-    if (isCash && cashValue > 0 && cashValue < charge - 0.005) {
-      setError("O dinheiro entregue é menor que o valor a receber.");
+    if (isCash && cashValue > 0 && cashValue < totalDue - 0.005) {
+      setError(
+        feeCharge.serviceFeeAmount > 0
+          ? "O dinheiro entregue é menor que o total a receber (consumo + taxa de garçom)."
+          : "O dinheiro entregue é menor que o valor a receber."
+      );
       return;
     }
     setIsSubmitting(true);
@@ -164,11 +212,25 @@ export function TablePaymentModal({
           ...(mode === "items" && itemPayload.length > 0
             ? { items: itemPayload }
             : {}),
+          // A taxa vai POR FORA do `amount`: o servidor recalcula com o
+          // percentual vigente e recusa se o percentual/valor enviados não
+          // baterem com a configuração atual da loja.
+          service_fee_applied: feeCharge.serviceFeeAmount > 0,
+          ...(feeCharge.serviceFeeAmount > 0
+            ? {
+                service_fee_percent: feeCharge.serviceFeePercent,
+                service_fee_amount: feeCharge.serviceFeeAmount,
+              }
+            : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         paid_now?: number;
+        service_fee_applied?: boolean;
+        service_fee_percent?: number;
+        service_fee_amount?: number;
+        total_received?: number;
         remaining_total?: number;
         settled?: boolean;
         change?: number | null;
@@ -177,10 +239,19 @@ export function TablePaymentModal({
         throw new Error(data.error ?? "Falha ao registrar o pagamento.");
       }
       const paidNow = roundBillCurrency(Number(data.paid_now) || charge);
+      const feeNow = roundBillCurrency(Number(data.service_fee_amount) || 0);
+      const feePercentNow =
+        feeNow > 0 ? normalizeServiceFeePercent(data.service_fee_percent) : 0;
+      const totalReceived = roundBillCurrency(
+        Number(data.total_received) || paidNow + feeNow
+      );
       const remaining = roundBillCurrency(Number(data.remaining_total) || 0);
       const settled = Boolean(data.settled);
       setLastReceipt({
         paid: paidNow,
+        serviceFee: feeNow,
+        serviceFeePercent: feePercentNow,
+        totalReceived,
         remaining,
         method,
         change: data.change ?? (change > 0 ? change : null),
@@ -188,16 +259,21 @@ export function TablePaymentModal({
       setSelectedQuantities({});
       setCustomAmount("");
       setCashReceived("");
+      setChargeServiceFee(false);
       // No modo "Dividir", quem pagou a cota sai da divisão: o restante passa a
       // ser cobrado das pessoas que ainda faltam (2 → 1) em vez de ser dividido
       // novamente pelo número original de pessoas.
       if (mode === "people" && !settled) {
         setPeople((prev) => nextPeopleAfterPartial(prev, remaining));
       }
+      const feeNote =
+        feeNow > 0
+          ? ` (inclui ${formatPdvCurrency(feeNow)} de taxa de garçom ${feePercentNow}%)`
+          : "";
       await onPaid(
         settled
-          ? `${table.label} quitada · ${formatPdvCurrency(paidNow)} em ${paymentMethodLabel(method)}.`
-          : `${formatPdvCurrency(paidNow)} recebido · restam ${formatPdvCurrency(remaining)}.`,
+          ? `${table.label} quitada · ${formatPdvCurrency(totalReceived)} em ${paymentMethodLabel(method)}${feeNote}.`
+          : `${formatPdvCurrency(totalReceived)} recebido${feeNote} · restam ${formatPdvCurrency(remaining)}.`,
         settled
       );
     } catch (err) {
@@ -263,6 +339,16 @@ export function TablePaymentModal({
                 </p>
               </div>
             </div>
+
+            {feeAlreadyCharged > 0 && (
+              <p className="mt-2 text-[11px] text-slate-500">
+                Taxa de garçom já recebida nesta mesa:{" "}
+                <strong className="tabular-nums text-slate-700">
+                  {formatPdvCurrency(feeAlreadyCharged)}
+                </strong>{" "}
+                (fora do consumo acima).
+              </p>
+            )}
 
             <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
               {MODE_LABELS.map((option) => (
@@ -398,6 +484,34 @@ export function TablePaymentModal({
               </p>
             )}
 
+            {feeAvailable && (
+              <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <div className="min-w-0">
+                  <p
+                    id="payment-service-fee-label"
+                    className="text-sm font-semibold text-slate-800"
+                  >
+                    Cobrar taxa de garçom ({feePercent}%)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {feeOn
+                      ? charge > 0
+                        ? `Acrescenta ${formatPdvCurrency(feeCharge.serviceFeeAmount)} sobre o consumo recebido agora.`
+                        : "Escolha o valor recebido agora para ver a taxa."
+                      : "Desligado: a taxa não é cobrada neste recebimento."}
+                  </p>
+                </div>
+                <SwitchToggle
+                  checked={feeOn}
+                  onChange={setChargeServiceFee}
+                  labelledBy="payment-service-fee-label"
+                  disabled={isSubmitting || busy}
+                  label={feeOn ? "Sim" : "Não"}
+                  className="text-xs"
+                />
+              </div>
+            )}
+
             <div className="mt-4">
               <label className="mb-1 block text-xs font-semibold uppercase text-slate-500">
                 Forma de pagamento
@@ -487,12 +601,39 @@ export function TablePaymentModal({
           </div>
 
           <footer className="border-t border-slate-200 px-5 py-3">
-            <div className="mb-2 flex items-center justify-between text-sm">
-              <span className="font-semibold text-slate-600">Receber agora</span>
-              <span className="text-lg font-bold tabular-nums text-slate-900">
-                {formatPdvCurrency(charge)}
-              </span>
-            </div>
+            {feeCharge.serviceFeeAmount > 0 ? (
+              <div className="mb-2 space-y-1 text-sm">
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>Consumo agora</span>
+                  <span className="tabular-nums">
+                    {formatPdvCurrency(charge)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-amber-700">
+                  <span>Taxa de garçom ({feeCharge.serviceFeePercent}%)</span>
+                  <span className="tabular-nums">
+                    + {formatPdvCurrency(feeCharge.serviceFeeAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-600">
+                    Receber agora
+                  </span>
+                  <span className="text-lg font-bold tabular-nums text-slate-900">
+                    {formatPdvCurrency(totalDue)}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="mb-2 flex items-center justify-between text-sm">
+                <span className="font-semibold text-slate-600">
+                  Receber agora
+                </span>
+                <span className="text-lg font-bold tabular-nums text-slate-900">
+                  {formatPdvCurrency(totalDue)}
+                </span>
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
@@ -503,8 +644,8 @@ export function TablePaymentModal({
                 {isSubmitting
                   ? "Registrando…"
                   : charge >= unpaidTotal - 0.005
-                    ? `Quitar ${formatPdvCurrency(charge)}`
-                    : `Receber ${formatPdvCurrency(charge)}`}
+                    ? `Quitar ${formatPdvCurrency(totalDue)}`
+                    : `Receber ${formatPdvCurrency(totalDue)}`}
               </button>
               {lastReceipt && (
                 <button
@@ -536,7 +677,18 @@ export function TablePaymentModal({
               <p>Emitido: {new Date().toLocaleString("pt-BR")}</p>
               <p>Forma: {paymentMethodLabel(lastReceipt.method)}</p>
               <div className="my-1 border-t border-dashed border-black" />
-              <p>Recebido agora: {formatPdvCurrency(lastReceipt.paid)}</p>
+              <p>
+                Recebido agora: {formatPdvCurrency(lastReceipt.totalReceived)}
+              </p>
+              {lastReceipt.serviceFee > 0 && (
+                <>
+                  <p>Consumo: {formatPdvCurrency(lastReceipt.paid)}</p>
+                  <p>
+                    Taxa de garçom ({lastReceipt.serviceFeePercent}% - opcional):{" "}
+                    {formatPdvCurrency(lastReceipt.serviceFee)}
+                  </p>
+                </>
+              )}
               {lastReceipt.change !== null && lastReceipt.change > 0 && (
                 <p>Troco: {formatPdvCurrency(lastReceipt.change)}</p>
               )}

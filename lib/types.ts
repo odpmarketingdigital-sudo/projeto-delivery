@@ -216,6 +216,18 @@ export interface TableSession {
     quantity: number;
     amount: number;
   }>;
+  /**
+   * Percentual da taxa de garçom configurado na loja
+   * (`establishments.service_fee_percent`, migração 20261219000001) no momento
+   * da consulta. `0` desativa a sugestão de taxa; ausente em respostas antigas.
+   */
+  service_fee_percent?: number;
+  /**
+   * Taxa de garçom já recebida nos pagamentos parciais desta sessão
+   * (soma de `table_session_payments.service_fee_amount`). Fica FORA de
+   * `open_total`/`paid_total`, que continuam medindo só o consumo.
+   */
+  service_fee_total?: number;
 }
 
 /**
@@ -522,6 +534,14 @@ export interface Establishment {
    * gerenciada em `/painel/admin`. Ausente em bases legadas → `false`.
    */
   catalog_mode_allowed?: boolean | null;
+  /**
+   * Percentual sugerido da taxa de garçom no recebimento de mesa do salão
+   * (coluna `service_fee_percent`, migração 20261219000001). `0` desativa a
+   * sugestão; ausente em bases legadas — o sistema usa
+   * `DEFAULT_SERVICE_FEE_PERCENT` (10%, ver `lib/tableBillSplit.ts`). A cobrança
+   * em si é decidida no switch "Cobrar taxa de garçom" do modal de recebimento.
+   */
+  service_fee_percent?: number | string | null;
   status: "ativo" | "inativo";
   /**
    * Slug público usado na URL exclusiva do cardápio (rota `/[slug]`).
@@ -1305,6 +1325,128 @@ export interface PdvCheckoutResult {
   print_queued?: boolean;
   /** Aviso não bloqueante da fila de impressão (ex.: migração pendente). */
   print_warning?: string | null;
+}
+
+/** Parcela recebida de uma venda em pagamento parcial do PDV. */
+export interface PdvPartialPaymentLine {
+  /** Forma de pagamento (`IN_STORE_PAYMENT_OPTIONS`). */
+  method: string;
+  /** Valor alocado na venda nesta parcela. */
+  amount: number;
+  /** Tipo do cartão (`credito`/`debito`); `null` nas demais formas. */
+  card_type: string | null;
+  /** Bandeira informada na maquininha; `null` quando não informada. */
+  card_brand: string | null;
+  /** Dinheiro entregue nesta parcela (somente dinheiro); `null` nas demais. */
+  cash_received: number | null;
+  /** Troco devolvido nesta parcela; `null` quando não houve. */
+  change_amount: number | null;
+  created_at: string;
+}
+
+/**
+ * Resposta de `POST /api/pdv/payments` (recebimento parcial do PDV).
+ *
+ * Vale tanto para a primeira parcela (o pedido é criado com
+ * `orders.payment_status = 'parcial'`) quanto para as seguintes; quando
+ * `settled` é `true` o saldo zerou, o pedido vira `pago` e o cupom final pode
+ * ser impresso.
+ */
+export interface PdvPartialPaymentResult {
+  order_id: string;
+  /** Número curto do pedido ("#a1b2c3d4"), igual ao Kanban. */
+  order_number: string;
+  /** Senha do balcão ("007"), quando foi possível numerar. */
+  senha: string | null;
+  created_at: string;
+  /** Status do pedido: `pendente` (cozinha) ou `finalizado`. */
+  status: OrderStatus;
+  /** Canal de atendimento gravado em `orders.service_channel`. */
+  service_channel: string;
+  table_id: string | null;
+  table_label: string | null;
+  /** Modalidade logística gravada em `orders.delivery_type`. */
+  delivery_type: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  /** Endereço de entrega (somente Delivery); `null` nos demais canais. */
+  customer_address: PdvCheckoutResult["customer_address"];
+  notes: string | null;
+  subtotal: number;
+  discount: number;
+  delivery_fee: number;
+  total: number;
+  /** `pago` (saldo zerou) ou `parcial` (ainda falta receber). */
+  payment_status: string;
+  /** `true` quando este recebimento quitou a venda. */
+  settled: boolean;
+  /** Valor alocado na venda neste recebimento. */
+  paid_now: number;
+  /** Forma de pagamento usada neste recebimento. */
+  payment_method: string;
+  /** Tipo/bandeira do cartão deste recebimento (`null` nas demais formas). */
+  card_type: string | null;
+  card_brand: string | null;
+  /** Dinheiro entregue neste recebimento (somente dinheiro). */
+  cash_received: number | null;
+  /** Troco devolvido neste recebimento (0 quando não há). */
+  change: number;
+  /** Soma das parcelas já recebidas (inclui `paid_now`). */
+  paid_total: number;
+  /** Quanto falta receber (`0` quando `settled`). */
+  remaining_total: number;
+  /** Todas as parcelas da venda, em ordem de recebimento. */
+  payments: PdvPartialPaymentLine[];
+  /** Turno de caixa que recebeu esta parcela (`null` = caixa fechado). */
+  cash_register_id: string | null;
+  /** Aviso não bloqueante (ex.: caixa fechado/migração do caixa ausente). */
+  cash_warning: string | null;
+  /** `true` quando o servidor enfileirou o cupom/ficha ESC/POS ao quitar. */
+  print_queued?: boolean;
+  /** Aviso não bloqueante da fila de impressão. */
+  print_warning?: string | null;
+  /**
+   * Aviso não bloqueante quando o saldo zerou mas o pedido não pôde ser
+   * marcado como `pago` no banco (a baixa é tentada de novo na lista de
+   * parciais em aberto).
+   */
+  settle_warning?: string | null;
+}
+
+/** Venda do PDV com pagamento parcial em aberto (`GET /api/pdv/payments`). */
+export interface PdvPartialSale {
+  order_id: string;
+  order_number: string;
+  senha: string | null;
+  created_at: string;
+  status: OrderStatus;
+  service_channel: string;
+  table_id: string | null;
+  table_label: string | null;
+  delivery_type: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_address: PdvCheckoutResult["customer_address"];
+  notes: string | null;
+  subtotal: number;
+  discount: number;
+  delivery_fee: number;
+  total: number;
+  paid_total: number;
+  remaining_total: number;
+  payments: PdvPartialPaymentLine[];
+  /** Itens gravados no pedido (para reimprimir o cupom ao quitar). */
+  items: PanelOrderItem[];
+}
+
+/** Resposta de `GET /api/pdv/payments` (parciais em aberto da loja). */
+export interface PdvPartialSalesResponse {
+  sales: PdvPartialSale[];
+  /**
+   * `true` quando a migração `20261221000001_create_pdv_partial_payments.sql`
+   * ainda não foi aplicada (o modo parcial fica indisponível).
+   */
+  migration_required?: boolean;
 }
 
 
