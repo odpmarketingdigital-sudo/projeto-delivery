@@ -155,6 +155,75 @@ export interface OrderNotificationResult {
 }
 
 /**
+ * Campos de diagnóstico de UMA tentativa de notificação.
+ *
+ * Vão para o log como uma linha JSON para permitir filtrar na Vercel por
+ * `order_id`, `instance`, `number` ou `http_status` e responder em segundos
+ * "o envio foi tentado? para qual número? o que a Evolution devolveu?".
+ * A `apikey` NUNCA entra aqui (fica só no header da chamada).
+ */
+interface OrderNotificationLogFields {
+  orderId?: string | null;
+  status?: string | null;
+  instance?: string | null;
+  number?: string | null;
+  httpStatus?: number | null;
+  messageId?: string | null;
+}
+
+/** Serializa os campos de diagnóstico em uma linha JSON. */
+function notificationLogFields(fields: OrderNotificationLogFields): string {
+  return JSON.stringify({
+    order_id: fields.orderId ?? null,
+    status: fields.status ?? null,
+    instance: fields.instance ?? null,
+    number: fields.number ?? null,
+    http_status: fields.httpStatus ?? null,
+    message_id: fields.messageId ?? null,
+  });
+}
+
+/**
+ * `number` exatamente como foi enviado no payload da Evolution (`null` quando
+ * o payload não foi montado).
+ */
+function payloadNumber(payload: string | undefined): string | null {
+  if (!payload) return null;
+  try {
+    const parsed = JSON.parse(payload) as { number?: unknown };
+    return typeof parsed.number === "string" && parsed.number
+      ? parsed.number
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Traduz os erros mais comuns da Evolution numa frase acionável para o log.
+ *
+ * - `500 ... onWhatsApp`: é o Baileys sem socket, ou seja a instância está
+ *   DESCONECTADA (aparece em `connectionState` como `close`) ou não existe;
+ * - `401`: a `EVOLUTION_API_KEY` não é a chave da instalação em
+ *   `EVOLUTION_API_URL` (nenhum envio sai, para nenhuma loja);
+ * - `404`: a instância não existe naquela URL (`whatsapp_instance_name` errado
+ *   ou apontando para outra instalação da Evolution).
+ */
+function evolutionFailureHint(status?: number, error?: string): string | null {
+  const message = String(error ?? "").toLowerCase();
+  if (status === 500 && message.includes("onwhatsapp")) {
+    return "a instância está desconectada na Evolution (conecte o número em /painel/whatsapp-ia).";
+  }
+  if (status === 401) {
+    return "a EVOLUTION_API_KEY não confere com a instalação em EVOLUTION_API_URL (401 Unauthorized).";
+  }
+  if (status === 404) {
+    return "a instância não existe em EVOLUTION_API_URL (confira establishments.whatsapp_instance_name).";
+  }
+  return null;
+}
+
+/**
  * Registra uma notificação omitida e devolve o resultado correspondente.
  *
  * Omitir NÃO é erro do pedido (falta de telefone, loja sem instância etc.):
@@ -163,9 +232,13 @@ export interface OrderNotificationResult {
  */
 function skipNotification(
   event: string,
-  reason: string
+  reason: string,
+  fields: OrderNotificationLogFields = {}
 ): OrderNotificationResult {
-  console.warn(`[whatsapp:pedido] ${event} ignorado: ${reason}`);
+  console.warn(
+    `[whatsapp:pedido] ${event} ignorado: ${reason}`,
+    notificationLogFields(fields)
+  );
   return { ok: false, skipped: true, error: reason };
 }
 
@@ -516,11 +589,17 @@ async function sendOrderNotification({
   phone,
   text,
   event,
+  orderId,
+  status,
 }: {
   store?: OrderNotificationStore | null;
   phone: string | null;
   text: string;
   event: string;
+  /** Id do pedido (só para o log — cruza com `orders.id`). */
+  orderId?: string | null;
+  /** Status do pedido no momento do envio (só para o log). */
+  status?: string | null;
 }): Promise<OrderNotificationResult> {
   const instanceName = normalizeWhatsappInstanceName(
     store?.whatsapp_instance_name
@@ -528,12 +607,17 @@ async function sendOrderNotification({
   if (!instanceName) {
     return skipNotification(
       event,
-      "a loja não tem instância da Evolution API configurada (establishments.whatsapp_instance_name)."
+      "a loja não tem instância da Evolution API configurada (establishments.whatsapp_instance_name).",
+      { orderId, status }
     );
   }
 
   if (!phone) {
-    return skipNotification(event, "o telefone de destino está vazio.");
+    return skipNotification(event, "o telefone de destino está vazio.", {
+      orderId,
+      status,
+      instance: instanceName,
+    });
   }
 
   // Aviso SEM bloquear: fixo/DDD fora do padrão de celular costuma ser recusado
@@ -541,7 +625,13 @@ async function sendOrderNotification({
   // celular); este log cobre o destino da loja (whatsapp/phone cadastrados).
   if (!isWhatsAppMobileNumber(phone)) {
     console.warn(
-      `[whatsapp:pedido] ${event}: o destino ${phone} não parece um celular brasileiro — a Evolution API pode recusar o envio (HTTP 400).`
+      `[whatsapp:pedido] ${event}: o destino ${phone} não parece um celular brasileiro — a Evolution API pode recusar o envio (HTTP 400).`,
+      notificationLogFields({
+        orderId,
+        status,
+        instance: instanceName,
+        number: phone,
+      })
     );
   }
 
@@ -552,11 +642,27 @@ async function sendOrderNotification({
     timeoutMs: ORDER_NOTIFICATION_TIMEOUT_MS,
   });
 
+  // Número que REALMENTE foi no corpo do `sendText` (o `phone` já chega
+  // normalizado, mas o payload é a fonte da verdade do que saiu daqui).
+  const sentNumber = payloadNumber(result.payload) ?? phone;
+
   if (!result.ok) {
+    // `http_status: 0` = a chamada nem chegou na Evolution (rede/timeout de
+    // `ORDER_NOTIFICATION_TIMEOUT_MS`); `4xx/5xx` = a Evolution recusou.
+    const hint = evolutionFailureHint(result.status, result.error);
     console.warn(
       `[whatsapp:pedido] ${event} não enviado (HTTP ${
         result.status ?? "sem resposta"
-      }): ${result.error ?? "erro desconhecido"}`
+      }): ${result.error ?? "erro desconhecido"}${
+        hint ? ` — ${hint}` : ""
+      }`,
+      notificationLogFields({
+        orderId,
+        status,
+        instance: instanceName,
+        number: sentNumber,
+        httpStatus: result.status ?? null,
+      })
     );
     // Payload exato + resposta bruta: é isto que revela o motivo real do
     // `400 Bad Request` (a Evolution manda o detalhe em `message: [...]`).
@@ -576,7 +682,19 @@ async function sendOrderNotification({
     };
   }
 
-  console.info(`[whatsapp:pedido] ${event} enviado (instância ${instanceName}).`);
+  console.info(
+    `[whatsapp:pedido] ${event} enviado (instância ${instanceName}, número ${sentNumber}, HTTP ${
+      result.status ?? "sem status"
+    }).`,
+    notificationLogFields({
+      orderId,
+      status,
+      instance: instanceName,
+      number: sentNumber,
+      httpStatus: result.status ?? null,
+      messageId: result.messageId ?? null,
+    })
+  );
   return { ok: true, status: result.status };
 }
 
@@ -600,7 +718,8 @@ export async function notifyStoreNewOrder({
   if (!phone) {
     return skipNotification(
       event,
-      "a loja não tem WhatsApp/telefone válido cadastrado."
+      "a loja não tem WhatsApp/telefone válido cadastrado.",
+      { orderId: order.id, status: order.status ?? null }
     );
   }
 
@@ -609,6 +728,8 @@ export async function notifyStoreNewOrder({
     phone,
     text: buildStoreNewOrderMessage({ store, order }),
     event,
+    orderId: order.id,
+    status: order.status ?? null,
   });
 }
 
@@ -633,7 +754,8 @@ export async function notifyCustomerOrderStatus({
   if (!nextStatus) {
     return skipNotification(
       `pedido ${orderShortCode(order.id)}`,
-      "status desconhecido — nenhuma mensagem foi enviada."
+      "status desconhecido — nenhuma mensagem foi enviada.",
+      { orderId: order.id }
     );
   }
 
@@ -648,7 +770,8 @@ export async function notifyCustomerOrderStatus({
   if (!text) {
     return skipNotification(
       event,
-      `o status "${nextStatus}" não tem mensagem automática.`
+      `o status "${nextStatus}" não tem mensagem automática.`,
+      { orderId: order.id, status: nextStatus }
     );
   }
 
@@ -659,7 +782,8 @@ export async function notifyCustomerOrderStatus({
   if (!rawPhone) {
     return skipNotification(
       event,
-      "o pedido não tem telefone do cliente (orders.customer_phone vazio)."
+      "o pedido não tem telefone do cliente (orders.customer_phone vazio).",
+      { orderId: order.id, status: nextStatus }
     );
   }
 
@@ -671,11 +795,19 @@ export async function notifyCustomerOrderStatus({
   if (!phone) {
     return skipNotification(
       event,
-      `telefone do cliente não é um celular brasileiro válido para WhatsApp: "${rawPhone}".`
+      `telefone do cliente não é um celular brasileiro válido para WhatsApp: "${rawPhone}".`,
+      { orderId: order.id, status: nextStatus }
     );
   }
 
-  return sendOrderNotification({ store, phone, text, event });
+  return sendOrderNotification({
+    store,
+    phone,
+    text,
+    event,
+    orderId: order.id,
+    status: nextStatus,
+  });
 }
 
 /**

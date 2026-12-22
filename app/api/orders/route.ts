@@ -2009,7 +2009,18 @@ export async function POST(request: Request) {
       console.warn(
         `[orders] Notificação da loja sobre o pedido ${created.id} não enviada: ${
           notification.error ?? "motivo desconhecido"
-        }`
+        }`,
+        JSON.stringify({
+          order_id: created.id,
+          previous_status: null,
+          status: "pendente",
+          instance:
+            (establishment as { whatsapp_instance_name?: string | null })
+              .whatsapp_instance_name ?? null,
+          number: customerPhoneDigits ?? null,
+          http_status: notification.status ?? null,
+          skipped: notification.skipped === true,
+        })
       );
     }
   } catch (notificationError) {
@@ -2405,7 +2416,15 @@ export async function PUT(request: Request) {
         console.warn(
           `[orders] Notificação de status (${currentStatus} → ${nextStatus}) do pedido ${id} falhou: ${
             notification.error ?? "motivo desconhecido"
-          }`
+          }`,
+          JSON.stringify({
+            order_id: id,
+            previous_status: currentStatus,
+            status: nextStatus,
+            instance: store?.whatsapp_instance_name ?? null,
+            number: updated.customer_phone ?? null,
+            http_status: notification.status ?? null,
+          })
         );
       }
     } catch (notificationError) {

@@ -54,14 +54,69 @@ export const DEFAULT_WHATSAPP_AI_FALLBACK_MODELS = [
 /** Rodadas completas sobre a cadeia antes de desistir (2ª rodada = backoff). */
 const MAX_ROUNDS = 2;
 
-/** Espera base do backoff exponencial entre tentativas (ms). */
-const RETRY_BASE_DELAY_MS = 500;
+/**
+ * Lê uma duração (ms) do ambiente, limitada a uma faixa segura.
+ *
+ * Os tempos abaixo podem ser ajustados por variável de ambiente para afinar a
+ * latência sem novo deploy de código: o valor inválido/ausente cai no padrão e
+ * qualquer valor fora da faixa é cortado (nunca deixa o webhook sem limite).
+ */
+function envMs(
+  name: string,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const parsed = Number.parseInt(process.env[name] ?? "", 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
 
-/** Tempo máximo de cada chamada (ms) — sem isso um modelo pendurado trava o webhook. */
-const REQUEST_TIMEOUT_MS = 20_000;
+/**
+ * Espera base do backoff exponencial entre rodadas (ms).
+ *
+ * Sobrescrevível por `WHATSAPP_AI_RETRY_DELAY_MS` (0–3000). O padrão é curto de
+ * propósito: o cliente está esperando no WhatsApp e a troca de modelo já resolve
+ * a maior parte das falhas sem precisar esperar.
+ */
+const RETRY_BASE_DELAY_MS = envMs("WHATSAPP_AI_RETRY_DELAY_MS", 500, 0, 3_000);
 
-/** Orçamento total da resposta (ms): esgotado, a cadeia para e o erro sobe. */
-const TOTAL_BUDGET_MS = 45_000;
+/**
+ * Tempo máximo de cada chamada (ms) — sem isso um modelo pendurado trava o
+ * webhook. Sobrescrevível por `WHATSAPP_AI_REQUEST_TIMEOUT_MS` (2 s–60 s).
+ *
+ * O padrão segue em 20 s porque é o único que TROCA o modelo quando um está em
+ * alta demanda: medido em 22/12/2026, `gemini-3.8-flash` e `gemini-3.6-flash`
+ * passaram de 20 s e o `gemini-3.5-flash-lite` respondia em ~2 s — mas o mesmo
+ * `flash-lite` também estourou 8 s em um pico, então um timeout curto demais
+ * troca "resposta lenta" por "nenhuma resposta". Para priorizar latência,
+ * reduza esta variável (ex.: 5000) ou coloque um modelo mais rápido no topo da
+ * cadeia em `/painel/admin/ia`.
+ */
+const REQUEST_TIMEOUT_MS = envMs(
+  "WHATSAPP_AI_REQUEST_TIMEOUT_MS",
+  20_000,
+  2_000,
+  60_000
+);
+
+/**
+ * Orçamento total da resposta (ms): esgotado, a cadeia para e o erro sobe.
+ * Sobrescrevível por `WHATSAPP_AI_TOTAL_BUDGET_MS` (5 s–120 s).
+ */
+const TOTAL_BUDGET_MS = envMs(
+  "WHATSAPP_AI_TOTAL_BUDGET_MS",
+  45_000,
+  5_000,
+  120_000
+);
+
+/**
+ * Tempo restante mínimo para ainda valer uma tentativa (ms). Abaixo disso a
+ * chamada nem começa: o modelo mal teria tempo de responder e o tempo restante
+ * é devolvido como erro para o webhook.
+ */
+const MIN_ATTEMPT_MS = 1_000;
 
 /**
  * Códigos de falha considerados temporários: vale repetir a chamada ou tentar o
@@ -625,11 +680,14 @@ async function requestModelReply({
   model,
   systemPrompt,
   history,
+  timeoutMs,
 }: {
   apiKey: string;
   model: string;
   systemPrompt: string;
   history: GeminiContent[];
+  /** Tempo máximo desta chamada (ms): o restante do orçamento total. */
+  timeoutMs: number;
 }): Promise<string> {
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(
     model
@@ -652,7 +710,7 @@ async function requestModelReply({
       // O webhook precisa sempre do estado atual: nada de cache.
       cache: "no-store",
       // Falha rápido (e cai para o próximo modelo) se o modelo não responder.
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error ?? "");
@@ -733,23 +791,50 @@ async function requestGeminiReply({
   }
 
   const models = resolveWhatsappAiModels(configuredModels);
-  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const startedAt = Date.now();
+  const deadline = startedAt + TOTAL_BUDGET_MS;
   let lastFailure: WhatsappAgentError | null = null;
 
   for (let round = 0; round < MAX_ROUNDS && Date.now() < deadline; round += 1) {
-    if (round > 0) await wait(RETRY_BASE_DELAY_MS * 2 ** (round - 1));
+    if (round > 0) {
+      // Sem tempo útil para outra tentativa: não gasta o backoff à toa.
+      if (deadline - Date.now() <= MIN_ATTEMPT_MS) break;
+      await wait(RETRY_BASE_DELAY_MS * 2 ** (round - 1));
+    }
 
     for (const model of models) {
       // Orçamento esgotado: outra chamada só atrasaria a resposta do webhook.
-      if (Date.now() >= deadline) break;
+      const remaining = deadline - Date.now();
+      if (remaining < MIN_ATTEMPT_MS) break;
+
+      // Cada tentativa recebe no máximo o que resta do orçamento: uma chamada
+      // pendurada nunca passa do prazo total somando outro timeout inteiro.
+      const timeoutMs = Math.min(REQUEST_TIMEOUT_MS, remaining);
+      const attemptStartedAt = Date.now();
 
       try {
-        return await requestModelReply({
+        const reply = await requestModelReply({
           apiKey,
           model,
           systemPrompt,
           history,
+          timeoutMs,
         });
+        console.info(
+          "[whatsapp-agent] resposta recebida:",
+          JSON.stringify({
+            model,
+            model_position: models.indexOf(model) + 1,
+            chain: models,
+            round: round + 1,
+            rounds: MAX_ROUNDS,
+            attempt_ms: Date.now() - attemptStartedAt,
+            total_ms: Date.now() - startedAt,
+            timeout_ms: timeoutMs,
+            prompt_chars: systemPrompt.length,
+          })
+        );
+        return reply;
       } catch (error) {
         const failure = normalizeAgentError(error, model);
         if (!RETRYABLE_ERROR_CODES.has(failure.code)) throw failure;
@@ -758,7 +843,14 @@ async function requestGeminiReply({
         console.error(
           `[whatsapp-agent] rodada ${round + 1}/${MAX_ROUNDS} falhou no modelo ${model}:`,
           failure.code,
-          failure.message
+          failure.message,
+          JSON.stringify({
+            model,
+            model_position: models.indexOf(model) + 1,
+            attempt_ms: Date.now() - attemptStartedAt,
+            total_ms: Date.now() - startedAt,
+            timeout_ms: timeoutMs,
+          })
         );
       }
     }

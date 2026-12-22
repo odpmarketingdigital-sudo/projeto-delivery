@@ -45,6 +45,7 @@ import {
   buildWhatsappHistory,
   buildWhatsappSystemPrompt,
   generateWhatsAppReply,
+  resolveWhatsappAiModels,
   WhatsappAgentError,
   type WhatsappAgentCategory,
   type WhatsappAgentProduct,
@@ -330,7 +331,12 @@ async function replyWithAi({
 }): Promise<HandledMessage> {
   const admin = createAdminClient();
 
-  const [categoriesResult, productsResult] = await Promise.all([
+  // Leituras independentes (categorias, produtos e configuração global da IA)
+  // saem em PARALELO: em série, a resposta pagava a soma das três idas ao
+  // Supabase. `getGlobalAiSettings()` nunca lança (cai no padrão de fábrica), e
+  // o resultado de cada consulta é lido logo abaixo como antes.
+  const contextStartedAt = Date.now();
+  const [categoriesResult, productsResult, globalAi] = await Promise.all([
     admin
       .from("categories")
       .select("id, name, position, sort_order, is_active")
@@ -339,15 +345,15 @@ async function replyWithAi({
       .from("products")
       .select("name, price, description, category_id, is_active, allow_half_half")
       .eq("establishment_id", store.id),
+    // Prompt mestre, tom de voz e cadeia de modelos vêm da configuração GLOBAL
+    // (`/painel/admin/ia`, chaves em `system_settings`). A loja contribui apenas
+    // com dados operacionais (nome, horário, cardápio e observações).
+    getGlobalAiSettings(),
   ]);
+  const contextMs = Date.now() - contextStartedAt;
 
   // Contexto de curto prazo mantido em memória — nada é lido/gravado no banco.
   const history = buildWhatsappHistory(conversationTurns(store.id, phone));
-
-  // Prompt mestre, tom de voz e cadeia de modelos vêm da configuração GLOBAL
-  // (`/painel/admin/ia`, chaves em `system_settings`). A loja contribui apenas
-  // com dados operacionais (nome, horário, cardápio e observações).
-  const globalAi = await getGlobalAiSettings();
 
   const systemPrompt = buildWhatsappSystemPrompt({
     store,
@@ -357,7 +363,12 @@ async function replyWithAi({
     personality: globalAi.defaultPersonality,
   });
 
+  // Cadeia de modelos em vigor (cadeia do Superadmin ou GEMINI_MODEL +
+  // fallbacks): vai no log para saber QUAL modelo respondeu cada mensagem.
+  const models = resolveWhatsappAiModels(globalAi.models);
+
   let reply: string;
+  const aiStartedAt = Date.now();
   try {
     reply = await generateWhatsAppReply({
       systemPrompt,
@@ -372,20 +383,53 @@ async function replyWithAi({
     console.error(
       `[whatsapp-webhook] IA falhou (loja ${store.id}):`,
       agentError.code,
-      agentError.message
+      agentError.message,
+      JSON.stringify({
+        store_id: store.id,
+        phone,
+        instance: instanceName,
+        models,
+        context_ms: contextMs,
+        ai_ms: Date.now() - aiStartedAt,
+        prompt_chars: systemPrompt.length,
+        history_messages: history.length,
+      })
     );
     return { phone, error: agentError.code };
   }
+  const aiMs = Date.now() - aiStartedAt;
 
   // A resposta entra no contexto ANTES do envio: sem a Evolution configurada o
   // envio vira mock, mas a conversa continua coerente na próxima mensagem.
   rememberConversationTurn(store.id, phone, "assistant", reply);
 
+  const sendStartedAt = Date.now();
   const sendResult = await sendWhatsappText({
     instanceName,
     phone,
     text: reply,
   });
+  const sendMs = Date.now() - sendStartedAt;
+
+  // Tempos de cada etapa (ms) — a soma explica a demora percebida no WhatsApp:
+  // contexto (Supabase) + IA (modelo/cadeia) + sendText (Evolution).
+  console.info(
+    "[whatsapp-webhook] tempos da resposta:",
+    JSON.stringify({
+      event: "messages.upsert",
+      store_id: store.id,
+      instance: instanceName,
+      phone,
+      context_ms: contextMs,
+      ai_ms: aiMs,
+      send_ms: sendMs,
+      models,
+      prompt_chars: systemPrompt.length,
+      history_messages: history.length,
+      sent: sendResult.ok,
+      status: sendResult.status ?? null,
+    })
+  );
 
   if (!sendResult.ok) {
     // Sem a Evolution configurada não há envio: a resposta gerada fica no log
@@ -448,11 +492,34 @@ async function handleMessage({
   instanceName: string;
   data: EvolutionMessageData;
 }): Promise<HandledMessage> {
+  const startedAt = Date.now();
   const key = asRecord(data.key);
   const recipient = resolveRecipient(key);
   const messageId = typeof key?.id === "string" ? key.id.trim() || null : null;
   const fromMe = key?.fromMe === true;
   const text = extractMessageText(data.message);
+
+  /**
+   * Único ponto de saída: registra o tempo total do processamento (ms) — do
+   * evento recebido até a resposta enviada (ou o motivo de não responder).
+   */
+  const finish = (result: HandledMessage): HandledMessage => {
+    console.info(
+      "[whatsapp-webhook] mensagem processada:",
+      JSON.stringify({
+        event: "messages.upsert",
+        instance: instanceName,
+        store_id: store.id,
+        phone: result.phone ?? phone ?? null,
+        messageId,
+        skipped: result.skipped ?? null,
+        replied: result.replied === true,
+        error: result.error ?? null,
+        total_ms: Date.now() - startedAt,
+      })
+    );
+    return result;
+  };
 
   // `number` do envio NUNCA é um `@lid`: quando o contato chega como LID, o
   // número real vem de `remoteJidAlt` (ou dos dígitos `55...` do próprio
@@ -478,9 +545,9 @@ async function handleMessage({
   );
 
   // Grupos, listas de transmissão, status e canais nunca são respondidos.
-  if (isIgnoredWhatsappJid(recipient.jid)) return { skipped: "ignored_jid" };
+  if (isIgnoredWhatsappJid(recipient.jid)) return finish({ skipped: "ignored_jid" });
 
-  if (!phone) return { skipped: "invalid_phone" };
+  if (!phone) return finish({ skipped: "invalid_phone" });
 
   // `fromMe = true` NUNCA recebe resposta (é o que evita o loop infinito): a
   // Evolution entrega esse evento também para as mensagens que a própria API
@@ -488,7 +555,7 @@ async function handleMessage({
   // mensagem digitada pela loja no app caracteriza takeover humano.
   if (fromMe) {
     if (isAssistantReplyEcho(store.id, phone, { id: messageId, text })) {
-      return { phone, skipped: "from_me_echo" };
+      return finish({ phone, skipped: "from_me_echo" });
     }
 
     // Loja respondeu pelo próprio WhatsApp → humano assumiu o atendimento.
@@ -503,11 +570,11 @@ async function handleMessage({
       );
     }
 
-    return { phone, skipped: "human_takeover" };
+    return finish({ phone, skipped: "human_takeover" });
   }
 
   // Áudio/figurinha/imagem sem legenda: nada para interpretar.
-  if (!text) return { phone, skipped: "no_text" };
+  if (!text) return finish({ phone, skipped: "no_text" });
 
   // A mensagem do cliente entra no contexto mesmo com a IA desligada/pausada:
   // quando ela voltar a responder, a conversa não recomeça do zero.
@@ -518,19 +585,20 @@ async function handleMessage({
     text.slice(0, MAX_TURN_LENGTH)
   );
 
-  if (store.ai_enabled !== true) return { phone, skipped: "ai_disabled" };
+  if (store.ai_enabled !== true) return finish({ phone, skipped: "ai_disabled" });
   if (store.status && store.status !== "ativo") {
-    return { phone, skipped: "store_inactive" };
+    return finish({ phone, skipped: "store_inactive" });
   }
   if (isAiPausedForPhone(store.id, phone)) {
-    return { phone, skipped: "ai_paused" };
+    return finish({ phone, skipped: "ai_paused" });
   }
 
-  return replyWithAi({ store, phone, instanceName });
+  return finish(await replyWithAi({ store, phone, instanceName }));
 }
 
 /** POST — entrada do webhook da Evolution API. */
 export async function POST(request: Request) {
+  const requestStartedAt = Date.now();
   if (!isAuthorized(request)) {
     return NextResponse.json(
       { error: "Token do webhook inválido." },
@@ -579,6 +647,9 @@ export async function POST(request: Request) {
       .select(ESTABLISHMENT_COLUMNS)
       .eq("whatsapp_instance_name", instanceName)
       .maybeSingle();
+
+  /** Tempo da busca da loja (ms) — entra no log final do evento. */
+  const storeLookupStartedAt = Date.now();
 
   let { data: storeRow, error: storeError } = await storeQuery();
 
@@ -630,6 +701,7 @@ export async function POST(request: Request) {
   }
 
   const store = storeRow as unknown as EstablishmentRow;
+  const storeLookupMs = Date.now() - storeLookupStartedAt;
   const results: HandledMessage[] = [];
 
   // Sequencial de propósito: mensagens do mesmo cliente não podem gerar duas
@@ -651,6 +723,18 @@ export async function POST(request: Request) {
       );
     }
   }
+
+  console.info(
+    "[whatsapp-webhook] evento processado:",
+    JSON.stringify({
+      instance: instanceName,
+      store_id: store.id,
+      messages: results.length,
+      replied: results.filter((result) => result.replied === true).length,
+      store_lookup_ms: storeLookupMs,
+      total_ms: Date.now() - requestStartedAt,
+    })
+  );
 
   return NextResponse.json({ received: true, results });
 }
