@@ -76,7 +76,7 @@ export interface SendWhatsappTextResult {
   /** Status HTTP devolvido pela Evolution (`0` = falha de rede/timeout). */
   status?: number;
   /**
-   * Payload JSON exatamente como foi enviado (`{ number, text }`).
+   * Payload JSON exatamente como foi enviado (`{ number, text, linkPreview }`).
    * Usado no log de depuração quando a Evolution recusa o envio.
    */
   payload?: string;
@@ -481,6 +481,59 @@ export function buildWhatsappJid(phone: string | null | undefined): string | nul
   return digits ? `${digits}@s.whatsapp.net` : null;
 }
 
+/** O valor é um JID LID (`<id>@lid`) em vez de um telefone real? */
+export function isWhatsappLid(jidOrPhone: string | null | undefined): boolean {
+  return String(jidOrPhone ?? "").trim().toLowerCase().endsWith("@lid");
+}
+
+/**
+ * Número real do Brasil: DDI `55` + DDD (2 dígitos) + assinante (8 ou 9) =
+ * 12 ou 13 dígitos. Usado só para decidir se os dígitos de um `@lid` formam um
+ * telefone de verdade (o identificador do LID em si NÃO é telefone).
+ */
+function isBrazilianPhoneDigits(digits: string): boolean {
+  return /^55\d{10,11}$/.test(digits);
+}
+
+/**
+ * Número real de telefone para o campo `number` do `sendText` — nunca um `@lid`.
+ *
+ * Na Evolution API v2.4 (Baileys 7) contatos migrados para LID chegam com
+ * `key.remoteJid = "<id>@lid"` e o número real em `key.remoteJidAlt`
+ * (`5517999999999@s.whatsapp.net`). Enviar o id do LID como `number` faz a
+ * mensagem não ser entregue ao cliente. Regra:
+ *
+ *  1. destino `@lid` + alternativo de telefone (`remoteJidAlt`) → usa o
+ *     alternativo;
+ *  2. destino `@lid` sem alternativo → usa os dígitos apenas quando eles formam
+ *     um número real (`55` + DDD + número); o id do LID nunca é enviado;
+ *  3. destino normal (`@s.whatsapp.net`, `5517...`, com máscara) → dígitos.
+ *
+ * Devolve `null` quando não há número real para enviar.
+ */
+export function resolveWhatsappNumber(
+  jidOrPhone: string | null | undefined,
+  altJid?: string | null | undefined
+): string | null {
+  const primary = String(jidOrPhone ?? "").trim();
+  const alt = String(altJid ?? "").trim();
+
+  // O alternativo só substitui o principal quando o principal é (ou parecia
+  // ser) um LID; um JID de telefone comum sempre tem prioridade.
+  if (alt && !isWhatsappLid(alt) && (!primary || isWhatsappLid(primary))) {
+    const altDigits = normalizeJidPhone(alt);
+    if (altDigits) return altDigits;
+  }
+
+  const digits = normalizeJidPhone(primary);
+  if (!digits) return null;
+
+  // Id de LID não é telefone: só passa se os dígitos forem de um número real.
+  if (isWhatsappLid(primary) && !isBrazilianPhoneDigits(digits)) return null;
+
+  return digits;
+}
+
 /**
  * JIDs que o atendente virtual nunca responde: grupos, listas de transmissão,
  * status e canais (newsletter).
@@ -500,9 +553,18 @@ export function isIgnoredWhatsappJid(jid: string | null | undefined): boolean {
  * Envia uma mensagem de texto pelo número conectado à instância.
  *
  * `phone` pode vir com máscara/JID/DDI: o payload usa apenas os dígitos
- * (`normalizeJidPhone`) e o número precisa estar no formato internacional
+ * (`resolveWhatsappNumber`) e o número precisa estar no formato internacional
  * (`55` + DDD + número). Para notificações de pedido a validação completa
  * (DDI/DDD/celular) acontece antes, em `lib/whatsapp/orderNotifications.ts`.
+ *
+ * `linkPreview: false` desliga o card de preview de link: com o preview ligado
+ * a Evolution/Baileys monta o card no servidor e a mensagem chega travada (ou
+ * não chega) no celular do cliente.
+ *
+ * `phoneAlt` é o número alternativo informado pela Evolution para contatos
+ * `@lid` (`key.remoteJidAlt`, v2.4/Baileys 7): quando `phone` é um LID, o campo
+ * `number` usa o alternativo (ou os dígitos do número real `55...`) — nunca o
+ * id do LID. Sem número real o envio é recusado antes de chamar a API.
  *
  * `timeoutMs` é opcional: as notificações automáticas usam um limite curto para
  * nunca segurar a resposta do checkout.
@@ -513,11 +575,14 @@ export function isIgnoredWhatsappJid(jid: string | null | undefined): boolean {
 export async function sendWhatsappText({
   instanceName,
   phone,
+  phoneAlt,
   text,
   timeoutMs,
 }: {
   instanceName: string;
   phone: string;
+  /** Número alternativo ao `@lid` (`key.remoteJidAlt` no webhook). */
+  phoneAlt?: string | null;
   text: string;
   timeoutMs?: number;
 }): Promise<SendWhatsappTextResult> {
@@ -530,12 +595,32 @@ export async function sendWhatsappText({
     };
   }
 
-  // Remove sufixo de JID (`@s.whatsapp.net`), device (`:12`) e qualquer
-  // caractere não numérico (traço, parêntese, espaço, `+`).
-  const number = normalizeJidPhone(phone);
-  if (!number) return { ok: false, error: "Telefone do cliente inválido." };
+  // O `number` NUNCA carrega `@lid`: para um destino LID usa o alternativo
+  // (`remoteJidAlt`) ou os dígitos do número real (`55...`). Também remove o
+  // sufixo de JID (`@s.whatsapp.net`), o device (`:12`) e qualquer caractere
+  // não numérico (traço, parêntese, espaço, `+`).
+  const number = resolveWhatsappNumber(phone, phoneAlt);
+  if (!number) {
+    return {
+      ok: false,
+      error: isWhatsappLid(phone)
+        ? "Destino é um LID do WhatsApp sem número real (remoteJidAlt ausente)."
+        : "Telefone do cliente inválido.",
+    };
+  }
 
-  const payload = JSON.stringify({ number, text });
+  const payload = JSON.stringify({ number, text, linkPreview: false });
+
+  // Log objetivo do número EXATO enviado no `sendText` (conferir no log da
+  // Vercel para onde a mensagem foi): nunca inclui a `apikey` nem o texto.
+  console.info(
+    "[evolution] sendText:",
+    JSON.stringify({
+      instance: instanceName,
+      number,
+      chars: text.length,
+    })
+  );
 
   const result = await requestEvolution(
     config,

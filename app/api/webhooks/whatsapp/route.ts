@@ -62,7 +62,8 @@ import {
 import { normalizeCustomerPhone } from "@/lib/whatsappAssistant";
 import {
   isIgnoredWhatsappJid,
-  normalizeJidPhone,
+  isWhatsappLid,
+  resolveWhatsappNumber,
   sendWhatsappText,
 } from "@/lib/whatsapp/evolution";
 
@@ -131,6 +132,10 @@ interface EvolutionMessageKey {
   remoteJid?: string | null;
   /** Alternativa ao `@lid` (Evolution API v2.4 / Baileys 7). */
   remoteJidAlt?: string | null;
+  /** Alternativa ao `@lid` em mensagens de grupo (Baileys 7). */
+  participantAlt?: string | null;
+  /** Número real do remetente em builds com LID (Baileys 7). */
+  senderPn?: string | null;
   fromMe?: boolean | null;
   id?: string | null;
   participant?: string | null;
@@ -198,17 +203,44 @@ function isMessagesUpsertEvent(event: string): boolean {
 }
 
 /**
- * JID do remetente.
+ * Número alternativo ao `@lid` informado pela Evolution (v2.4 / Baileys 7).
  *
- * Na v2.4 (Baileys 7) contatos migrados para LID podem chegar com
- * `key.remoteJid = "<id>@lid"` e o número real em `key.remoteJidAlt`
- * (`...@s.whatsapp.net`): nesse caso o alternativo é usado.
+ * O número real de um contato migrado para LID vem em `key.remoteJidAlt`
+ * (`5517...@s.whatsapp.net`); builds mais novos também usam `participantAlt`
+ * e `senderPn`. Devolve `""` quando o payload não traz nenhum alternativo.
  */
-function resolveRemoteJid(key: Record<string, unknown> | null): string {
-  const primary = typeof key?.remoteJid === "string" ? key.remoteJid.trim() : "";
-  const alt = typeof key?.remoteJidAlt === "string" ? key.remoteJidAlt.trim() : "";
-  if (primary.toLowerCase().endsWith("@lid") && alt) return alt;
-  return primary;
+function resolveAltJid(key: Record<string, unknown> | null): string {
+  for (const field of ["remoteJidAlt", "participantAlt", "senderPn"]) {
+    const value = key?.[field];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/** Destino do evento: JID bruto, alternativo ao LID e JID efetivo. */
+interface ResolvedRecipient {
+  /** `key.remoteJid` exatamente como veio no payload. */
+  raw: string;
+  /** Número real alternativo (`remoteJidAlt`/`participantAlt`/`senderPn`). */
+  alt: string;
+  /** JID efetivo: o alternativo quando o bruto é `@lid`. */
+  jid: string;
+}
+
+/**
+ * Resolve o destino de uma mensagem.
+ *
+ * Na v2.4 (Baileys 7) contatos migrados para LID chegam com
+ * `key.remoteJid = "<id>@lid"` e o número real em `key.remoteJidAlt`
+ * (`...@s.whatsapp.net`): `jid` devolve o alternativo nesse caso. `raw` e
+ * `alt` são preservados para o log e para `resolveWhatsappNumber`, que decide
+ * o `number` real do envio (nunca um `@lid`).
+ */
+function resolveRecipient(key: Record<string, unknown> | null): ResolvedRecipient {
+  const raw = typeof key?.remoteJid === "string" ? key.remoteJid.trim() : "";
+  const alt = resolveAltJid(key);
+  const jid = isWhatsappLid(raw) && alt ? alt : raw;
+  return { raw, alt, jid };
 }
 
 /**
@@ -417,10 +449,17 @@ async function handleMessage({
   data: EvolutionMessageData;
 }): Promise<HandledMessage> {
   const key = asRecord(data.key);
-  const remoteJid = resolveRemoteJid(key);
+  const recipient = resolveRecipient(key);
   const messageId = typeof key?.id === "string" ? key.id.trim() || null : null;
   const fromMe = key?.fromMe === true;
   const text = extractMessageText(data.message);
+
+  // `number` do envio NUNCA é um `@lid`: quando o contato chega como LID, o
+  // número real vem de `remoteJidAlt` (ou dos dígitos `55...` do próprio
+  // remoteJid) — ver `resolveWhatsappNumber`. Sem número real não há resposta.
+  const phone = normalizeCustomerPhone(
+    resolveWhatsappNumber(recipient.raw, recipient.alt)
+  );
 
   console.info(
     "[whatsapp-webhook] mensagem recebida:",
@@ -428,7 +467,9 @@ async function handleMessage({
       event: "messages.upsert",
       instance: instanceName,
       store_id: store.id,
-      remoteJid,
+      remoteJid: recipient.raw,
+      remoteJidAlt: recipient.alt || null,
+      number: phone,
       fromMe,
       messageId,
       messageType: data.messageType ?? null,
@@ -437,9 +478,8 @@ async function handleMessage({
   );
 
   // Grupos, listas de transmissão, status e canais nunca são respondidos.
-  if (isIgnoredWhatsappJid(remoteJid)) return { skipped: "ignored_jid" };
+  if (isIgnoredWhatsappJid(recipient.jid)) return { skipped: "ignored_jid" };
 
-  const phone = normalizeCustomerPhone(normalizeJidPhone(remoteJid));
   if (!phone) return { skipped: "invalid_phone" };
 
   // `fromMe = true` NUNCA recebe resposta (é o que evita o loop infinito): a
