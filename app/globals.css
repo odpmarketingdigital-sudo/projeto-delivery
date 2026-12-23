@@ -202,3 +202,15 @@ html {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   Card de produto (vitrine pública) — badge de categoria sobre a foto
+   A pill de categoria no canto superior esquerdo da imagem (ex.:
+   "ACOMPANHAMENTOS") repetia o título da seção logo abaixo. Fica oculta
+   apenas pelo CSS, sem remover o elemento do JSX/DOM. O seletor mira somente
+   o `<span>` posicionado em `left-2 top-2` dentro da imagem do card; a badge
+   "Esgotado" (`right-2 top-2`) e os demais componentes não são afetados.
+   ========================================================================== */
+article.group > div.relative > span.absolute.left-2.top-2 {
+  display: none;
+}
