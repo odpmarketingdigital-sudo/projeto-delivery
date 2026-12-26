@@ -286,6 +286,15 @@ export interface OpenDeliveryOrderSource {
   coupon_code?: unknown;
   estimated_delivery_time?: unknown;
   estimated_delivery_at?: unknown;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001): o valor
+   * já vem somado em `total` (→ `orderAmount`); as flags dizem o que o
+   * entregador precisa devolver à loja e viram texto em `observations`.
+   */
+  return_fee_amount?: unknown;
+  requires_pos_terminal?: unknown;
+  requires_cash_return?: unknown;
+  cash_return_reason?: unknown;
 }
 
 // ---------------------------------------------------------------------------

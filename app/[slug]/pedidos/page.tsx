@@ -53,6 +53,12 @@ interface OrderCard {
    * `orders.card_brand`, migração 20261116000001).
    */
   card_brand?: string | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (coluna `orders.return_fee_amount`,
+   * migração 20261226000001) — já somada em `total`. `0`/ausente em pedidos
+   * antigos.
+   */
+  return_fee_amount?: number | null;
   customer_name: string;
   customer_phone: string | null;
   customer_address: { street?: string; number?: string; neighborhood?: string; complement?: string; reference?: string } | null;
@@ -494,6 +500,14 @@ function OrdersHistoryPage() {
                           : "Grátis"}
                     </span>
                   </div>
+                  {(order.return_fee_amount ?? 0) > 0 && (
+                    <div className="flex justify-between text-xs text-gray-400 dark:text-gray-500">
+                      <span>Taxa de retorno (pagamento na entrega)</span>
+                      <span className="tabular-nums">
+                        {formatBRL(Number(order.return_fee_amount))}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between pt-1 text-sm font-bold text-gray-900 dark:text-white">
                     <span>Total</span>
                     <span className="tabular-nums">{formatBRL(order.total)}</span>

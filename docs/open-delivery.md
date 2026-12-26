@@ -244,8 +244,24 @@ Regras de mapeamento:
 - `discounts` só aparece quando `orders.discount_amount > 0`
   (`[{ "type": "COUPON", "amount": … }]`); o total enviado é `orders.total`
   (com fallback `itens + taxa − desconto`).
-- `observations` junta as observações do pedido (`orders.notes`) com o código do
-  cupom (`Cupom: XYZ`), quando existir.
+- **Taxa de retorno no pagamento na entrega** (migração 20261226000001): quando
+  a loja cobra a taxa, ela já vem somada em `orders.total` → `orderAmount` e
+  `payments.pending`/`methods[].value`. O contrato 1.4 não tem um tipo de taxa
+  próprio para ela, então `otherFees` continua só com `DELIVERY_FEE` — o
+  parceiro recebe o valor total correto e o detalhamento (`return_fee_cents`,
+  `requires_pos_terminal`, `requires_cash_return`, `cash_return_reason`) vai no
+  payload do **webhook de pedidos** ([`docs/parceiro-webhook.md`](parceiro-webhook.md) §5).
+  O **aviso textual para o entregador do PDV** vai em `observations`
+  (ver bullet abaixo).
+- `observations` junta, nesta ordem e só quando existirem: as observações do
+  pedido (`orders.notes`), as **instruções de retorno** da taxa de retorno e o
+  código do cupom (`Cupom: XYZ`), separados por `" | "`. As instruções são o
+  mesmo texto do webhook de pedidos
+  (`order.delivery_instructions`):
+  `LEVAR MAQUININHA DE CARTÃO (e retornar à loja)` ou
+  `PAGAMENTO EM DINHEIRO — retornar valor à loja` (com `(troco para R$ 50,00)`
+  quando o cliente informou troco). Exemplo:
+  `"Sem cebola | PAGAMENTO EM DINHEIRO — retornar valor à loja (troco para R$ 50,00)"`.
 - Pedido com `estimated_delivery_at` sai como `orderTiming: "SCHEDULED"` e
   `schedule.deliveryDateTimeStart/End`; sem horário, `IMMEDIATE` e `schedule: null`.
 

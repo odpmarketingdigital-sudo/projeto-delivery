@@ -134,8 +134,13 @@ incompatíveis.
     "estimated_delivery_at": null,
     "subtotal": 33.9,
     "delivery_fee": 7.9,
+    "return_fee_cents": 250,
+    "requires_pos_terminal": false,
+    "requires_cash_return": true,
+    "cash_return_reason": "return_fee",
+    "delivery_instructions": "PAGAMENTO EM DINHEIRO — retornar valor à loja (troco para R$ 50,00)",
     "discount_amount": 0,
-    "total": 41.8,
+    "total": 44.3,
     "payment_method": "dinheiro",
     "payment_status": "pendente",
     "change_for": 50,
@@ -192,6 +197,94 @@ Observações de contrato:
   aparece assim apenas em payloads montados manualmente.
 - `items` traz no máximo 200 linhas; adicionais e meia-meia vêm aninhados.
 - `establishment.whatsapp`/`phone` são os contatos públicos da loja.
+
+### Taxa de retorno no pagamento na entrega (campos opcionais)
+
+A loja pode cobrar uma **taxa de retorno** nos pedidos de entrega pagos na
+porta (cartão/vale na maquininha ou dinheiro). Quando isso acontece, o valor
+já vem somado em `order.total` e os campos abaixo detalham a cobrança:
+
+| Campo | Tipo | Descrição |
+| --- | --- | --- |
+| `order.return_fee_cents` | `number` (inteiro) | Taxa de retorno em **centavos**. `0` quando o pedido não tem a taxa. |
+| `order.requires_pos_terminal` | `boolean` | `true` no cartão/vale na entrega: o entregador leva a maquininha e precisa devolvê-la à loja. |
+| `order.requires_cash_return` | `boolean` | `true` no dinheiro na entrega: o entregador recebe o valor e precisa devolvê-lo à loja. |
+| `order.cash_return_reason` | `string \| null` | `return_fee` (a taxa de retorno foi cobrada em dinheiro) ou `payment_on_delivery` (apenas o valor do pedido). `null` quando não há dinheiro a devolver. |
+| `order.delivery_instructions` | `string \| null` | **Texto pronto para o entregador** (não precisa interpretar as flags). `null` quando o pedido não tem nada a devolver à loja. |
+
+- `subtotal + delivery_fee + return_fee_cents / 100 - discount_amount = total`;
+- Os campos são **não-destrutivos**: pedidos sem a taxa (e pedidos antigos)
+  enviam `return_fee_cents: 0`, `requires_pos_terminal: false`,
+  `requires_cash_return: false`, `cash_return_reason: null` e
+  `delivery_instructions: null`;
+- A taxa nunca é cobrada em retirada, mesa, Pix Direto/Pix Online nem Pix na
+  entrega.
+
+#### `order.delivery_instructions`
+
+É o mesmo aviso que aparece no painel, no cupom e no WhatsApp da loja, em
+**texto único pronto para exibir na tela do entregador**:
+
+| Situação | Texto enviado |
+| --- | --- |
+| Cartão/vale na entrega (maquininha) | `LEVAR MAQUININHA DE CARTÃO (e retornar à loja)` |
+| Dinheiro na entrega, sem troco | `PAGAMENTO EM DINHEIRO — retornar valor à loja` |
+| Dinheiro na entrega, com troco | `PAGAMENTO EM DINHEIRO — retornar valor à loja (troco para R$ 50,00)` |
+
+Se as duas obrigações existirem no mesmo pedido (não é o caso hoje, já que a
+forma de pagamento é única), as linhas são unidas por `" · "`.
+
+#### Exemplo — cartão na entrega (maquininha), taxa de R$ 5,00
+
+```json
+"order": {
+  "id": "b2a1f5d0-7c44-4a5c-9f3e-0d5a1c9e7b22",
+  "code": "#B2A1F5",
+  "status": "pendente",
+  "delivery_type": "entrega",
+  "subtotal": 33.9,
+  "delivery_fee": 7.9,
+  "return_fee_cents": 500,
+  "requires_pos_terminal": true,
+  "requires_cash_return": false,
+  "cash_return_reason": null,
+  "delivery_instructions": "LEVAR MAQUININHA DE CARTÃO (e retornar à loja)",
+  "discount_amount": 0,
+  "total": 46.8,
+  "payment_method": "cartao",
+  "payment_status": "pendente",
+  "change_for": null,
+  "notes": "Sem cebola no pedido inteiro"
+}
+```
+
+#### Exemplo — dinheiro na entrega com troco, taxa de R$ 5,00
+
+```json
+"order": {
+  "id": "b2a1f5d0-7c44-4a5c-9f3e-0d5a1c9e7b22",
+  "code": "#B2A1F5",
+  "status": "pendente",
+  "delivery_type": "entrega",
+  "subtotal": 33.9,
+  "delivery_fee": 7.9,
+  "return_fee_cents": 500,
+  "requires_pos_terminal": false,
+  "requires_cash_return": true,
+  "cash_return_reason": "return_fee",
+  "delivery_instructions": "PAGAMENTO EM DINHEIRO — retornar valor à loja (troco para R$ 50,00)",
+  "discount_amount": 0,
+  "total": 46.8,
+  "payment_method": "dinheiro",
+  "payment_status": "pendente",
+  "change_for": 50,
+  "notes": "Sem cebola no pedido inteiro"
+}
+```
+
+> Os trechos acima mostram só o bloco `order` (os demais campos do envelope
+> seguem o exemplo do início do §5). Os exemplos são gerados pela mesma função
+> do disparo real (`lib/integrations/orderWebhookPayload.ts`).
 
 
 ## 6. Reenvio e histórico

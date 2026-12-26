@@ -29,6 +29,10 @@ import {
   type EstimatedDeliveryWindow,
 } from "@/lib/deliveryEstimate";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
+import {
+  RETURN_FEE_LABEL,
+  returnInstructionLines,
+} from "@/lib/returnFee";
 import { requestOrderPrint } from "@/lib/printClient";
 
 interface OrderDetailsModalProps {
@@ -113,10 +117,23 @@ function addressText(order: PanelOrder): string {
   return reference ? `${line} (Ref.: ${reference})` : line;
 }
 
+/**
+ * Desconto derivado do pedido (cupom + fidelidade). A taxa de retorno no
+ * pagamento na entrega (migração 20261226000001) entra na conta do total: sem
+ * ela, a taxa apareceria como se fosse desconto em pedidos antigos que não têm
+ * `discount_amount`.
+ */
 function orderDiscount(order: PanelOrder): number {
   return Math.max(
     0,
-    Number((order.subtotal + order.delivery_fee - order.total).toFixed(2))
+    Number(
+      (
+        order.subtotal +
+        order.delivery_fee +
+        Number(order.return_fee_amount ?? 0) -
+        order.total
+      ).toFixed(2)
+    )
   );
 }
 
@@ -138,6 +155,13 @@ function ThermalReceipt({
   establishmentName: string;
 }) {
   const discount = orderDiscount(order);
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001).
+  const returnFee = Number(order.return_fee_amount ?? 0) || 0;
+  const returnLines = returnInstructionLines({
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    changeFor: order.change_for,
+  });
   const payment =
     paymentMethodLabel(
       order.payment_method,
@@ -206,6 +230,12 @@ function ThermalReceipt({
         <span>Entrega</span>
         <span>{formatBRL(order.delivery_fee)}</span>
       </div>
+      {returnFee > 0 && (
+        <div className="flex justify-between">
+          <span>Taxa de retorno</span>
+          <span>{formatBRL(returnFee)}</span>
+        </div>
+      )}
       <div className="flex justify-between">
         <span>Desconto</span>
         <span>{discount > 0 ? `- ${formatBRL(discount)}` : formatBRL(0)}</span>
@@ -219,6 +249,12 @@ function ThermalReceipt({
       {order.change_for && order.change_for > 0 && (
         <p>Troco para: {formatBRL(order.change_for)}</p>
       )}
+      {/* O que o entregador precisa devolver à loja (taxa de retorno). */}
+      {returnLines.map((line) => (
+        <p key={line}>
+          <strong>{line}</strong>
+        </p>
+      ))}
       {order.cancellation_reason && (
         <p className="whitespace-pre-wrap">
           <strong>Cancelado:</strong> {order.cancellation_reason}
@@ -390,6 +426,14 @@ export function OrderDetailsModal({
   const isCancelled = order.status === "cancelado";
   const canCancel = canCancelOrder(order.status);
   const discount = orderDiscount(order);
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001):
+  // discriminada no resumo financeiro + o que precisa voltar para a loja.
+  const returnFee = Number(order.return_fee_amount ?? 0) || 0;
+  const returnLines = returnInstructionLines({
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    changeFor: order.change_for,
+  });
   const deliveryType = originLabel(order);
   const address = addressText(order);
   const payment =
@@ -849,6 +893,12 @@ export function OrderDetailsModal({
                           : "Sem taxa"}
                       </dd>
                     </div>
+                    {returnFee > 0 && (
+                      <div className="flex items-center justify-between gap-3 text-slate-600">
+                        <dt>{RETURN_FEE_LABEL}</dt>
+                        <dd className="tabular-nums">{formatBRL(returnFee)}</dd>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-3 text-slate-600">
                       <dt>Descontos</dt>
                       <dd className="tabular-nums">
@@ -876,6 +926,15 @@ export function OrderDetailsModal({
                       </span>
                     )}
                   </div>
+                  {/* O que o entregador precisa devolver à loja (taxa de
+                      retorno no pagamento na entrega). */}
+                  {returnLines.length > 0 && (
+                    <ul className="mt-3 space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                      {returnLines.map((line) => (
+                        <li key={line}>↩️ {line}</li>
+                      ))}
+                    </ul>
+                  )}
                 </SectionCard>
               </div>
             )}

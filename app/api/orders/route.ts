@@ -102,6 +102,13 @@ import {
   findTableByPublicCode,
   type PublicTableRow,
 } from "@/lib/tableOrderLookup";
+import {
+  computeReturnFee,
+  normalizeReturnFeeSettings,
+  returnFeeNote,
+  returnInstructionLines,
+} from "@/lib/returnFee";
+import { isPartnerDeliveryActive } from "@/lib/partnerDelivery";
 
 /** Linha de `products` usada no recálculo dos itens do pedido. */
 type OrderProductRow = {
@@ -801,6 +808,32 @@ export async function POST(request: Request) {
     }
   }
 
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001).
+  //
+  // Recalculada aqui com a MESMA função do checkout (`computeReturnFee`):
+  //  - só em pedidos de ENTREGA (retirada no balcão e mesa ficam de fora);
+  //  - só nas formas marcadas pela loja: cartão/vale na maquininha e/ou
+  //    dinheiro na entrega (Pix Direto/Pix Online/Pix na entrega não entram);
+  //  - só no escopo configurado: entregador próprio × sistema de entregas.
+  //
+  // A rota logística é decidida pelos dados da loja: webhook de pedidos pronto
+  // ou Open Delivery ativo = pedido enviado ao parceiro externo.
+  const partnerDeliveryActive = isPickup
+    ? false
+    : await isPartnerDeliveryActive(
+        adminClient,
+        establishmentId,
+        establishment as unknown
+      );
+  const returnFeeQuote = computeReturnFee({
+    settings: normalizeReturnFeeSettings(establishment),
+    orderType,
+    paymentMethod,
+    partnerDeliveryActive,
+    serviceChannel: tableTarget ? "table" : null,
+  });
+  const returnFeeAmount = returnFeeQuote.amount;
+
   // Ids de produtos necessários: itens do pedido + sabores meio a meio (para
   // validar categoria/preço no servidor).
   const productIds = [
@@ -1366,7 +1399,13 @@ export async function POST(request: Request) {
 
   const total = Math.max(
     0,
-    roundCurrency(subtotal + deliveryFee - couponDiscount - loyaltyDiscount)
+    roundCurrency(
+      subtotal +
+        deliveryFee +
+        returnFeeAmount -
+        couponDiscount -
+        loyaltyDiscount
+    )
   );
 
   // `change_for` só existe em algumas bases (pode faltar no schema cache).
@@ -1483,6 +1522,22 @@ export async function POST(request: Request) {
     ? `Cartão: ${cardDetailLabel}`
     : null;
 
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): o que
+  // precisa voltar para a loja ("Retornar maquininha" / "Retornar dinheiro").
+  // Também vira observação do pedido quando a base ainda não tem as colunas —
+  // o entregador nunca perde a instrução.
+  const returnInstructions = returnInstructionLines({
+    requiresPosTerminal: returnFeeQuote.requiresPosTerminal,
+    requiresCashReturn: returnFeeQuote.requiresCashReturn,
+    changeFor: changeForValue,
+  });
+  const returnFeeLegacyNote = [
+    returnFeeNote(returnFeeAmount),
+    ...returnInstructions,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+
   // Telefone salvo somente com dígitos (ex.: `17996129158`). A busca em
   // "Meus Pedidos" (/api/orders/customer) normaliza ambos os lados.
   const customerPhoneDigits =
@@ -1534,6 +1589,18 @@ export async function POST(request: Request) {
       : {}),
     ...(paymentMethod === CARD_PAYMENT_METHOD && cardBrandValue
       ? { card_brand: cardBrandValue }
+      : {}),
+    // Taxa de retorno no pagamento na entrega (migração 20261226000001):
+    // valor cobrado (já somado em `total`) + o que o entregador precisa
+    // devolver à loja. Enviados só quando aplicáveis, para não gravar colunas
+    // de migração pendente nos pedidos sem taxa.
+    ...(returnFeeAmount > 0 ? { return_fee_amount: returnFeeAmount } : {}),
+    ...(returnFeeQuote.requiresPosTerminal
+      ? { requires_pos_terminal: true }
+      : {}),
+    ...(returnFeeQuote.requiresCashReturn ? { requires_cash_return: true } : {}),
+    ...(returnFeeQuote.cashReturnReason
+      ? { cash_return_reason: returnFeeQuote.cashReturnReason }
       : {}),
     notes: notesValue ?? null,
     // Modalidade escolhida pelo cliente (migração 20261113000001). O painel usa
@@ -1748,6 +1815,33 @@ export async function POST(request: Request) {
         .select("id")
         .single());
     }
+  }
+
+  // Base sem a migração 20261226000001: mantém o pedido com a taxa já somada
+  // no total e registra a taxa + o que precisa voltar para a loja nas
+  // observações (o entregador continua sabendo o que devolver).
+  if (
+    insertError &&
+    /return_fee_amount|requires_pos_terminal|requires_cash_return|cash_return_reason/i.test(
+      insertError.message ?? ""
+    ) &&
+    /does not exist|could not find|schema cache/i.test(insertError.message ?? "")
+  ) {
+    const retryPayload: Record<string, unknown> = { ...orderPayload };
+    delete retryPayload.return_fee_amount;
+    delete retryPayload.requires_pos_terminal;
+    delete retryPayload.requires_cash_return;
+    delete retryPayload.cash_return_reason;
+    if (returnFeeLegacyNote) {
+      retryPayload.notes = [notesValue, returnFeeLegacyNote]
+        .filter((part): part is string => Boolean(part))
+        .join(" · ");
+    }
+    ({ data: created, error: insertError } = await adminClient
+      .from("orders")
+      .insert(retryPayload)
+      .select("id")
+      .single());
   }
 
   if (insertError || !created) {
@@ -1994,6 +2088,12 @@ export async function POST(request: Request) {
         card_type: cardTypeValue,
         card_brand: cardBrandValue,
         change_for: changeForValue,
+        /** Taxa de retorno no pagamento na entrega (0 quando não se aplica). */
+        return_fee_amount: returnFeeAmount,
+        /** O que o entregador precisa devolver à loja. */
+        requires_pos_terminal: returnFeeQuote.requiresPosTerminal,
+        requires_cash_return: returnFeeQuote.requiresCashReturn,
+        cash_return_reason: returnFeeQuote.cashReturnReason,
         // Mesa do QR Code: a mensagem da loja ganha "Pedido na Mesa 04".
         notes: storeMessageNotes,
         // Modalidade explícita: pedidos de retirada não têm endereço e a
@@ -2060,6 +2160,12 @@ export async function POST(request: Request) {
       cardType: cardTypeValue,
       cardBrand: cardBrandValue,
       changeFor: changeForValue,
+      /** Taxa de retorno no pagamento na entrega (R$ 0 quando não se aplica). */
+      returnFee: returnFeeAmount,
+      /** Instruções do que precisa voltar para a loja. */
+      requiresPosTerminal: returnFeeQuote.requiresPosTerminal,
+      requiresCashReturn: returnFeeQuote.requiresCashReturn,
+      cashReturnReason: returnFeeQuote.cashReturnReason,
       // Mesa do QR Code: o resumo no WhatsApp da loja também cita a mesa.
       notes: storeMessageNotes,
       // Modalidade explícita (sobrepõe a inferência por endereço).
@@ -2097,6 +2203,14 @@ export async function POST(request: Request) {
         /** Tipo/bandeira do cartão na entrega (null nas demais formas). */
         card_type: cardTypeValue,
         card_brand: cardBrandValue,
+        /**
+         * Taxa de retorno no pagamento na entrega (migração 20261226000001):
+         * valor já somado em `total` + o que o entregador precisa devolver.
+         */
+        return_fee_amount: returnFeeAmount,
+        requires_pos_terminal: returnFeeQuote.requiresPosTerminal,
+        requires_cash_return: returnFeeQuote.requiresCashReturn,
+        cash_return_reason: returnFeeQuote.cashReturnReason,
         /** `pendente` no Pix Direto até a loja conferir o recebimento. */
         payment_status:
           paymentMethod === PIX_DIRECT_PAYMENT_METHOD ? "pendente" : undefined,

@@ -39,6 +39,7 @@ import {
   normalizePixKey,
   sanitizePixText,
 } from "@/lib/pix/brcode";
+import { RETURN_FEE_MAX_AMOUNT } from "@/lib/returnFee";
 
 /** Campos aceitos no body do PUT /api/establishment. */
 export interface IdentityUpdate {
@@ -127,6 +128,21 @@ export interface IdentityUpdate {
   pix_merchant_name?: string | null;
   /** Cidade do recebedor no app do banco (campo 60 do BR Code). */
   pix_merchant_city?: string | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001):
+   * "Cobrar taxa de retorno no pagamento na entrega".
+   */
+  return_fee_enabled?: boolean;
+  /** Valor fixo da taxa em R$ (0 a 1000; obrigatório > 0 quando ativada). */
+  return_fee_amount?: number;
+  /** Aplica a taxa em cartão/vale na entrega (maquininha). */
+  return_fee_apply_card?: boolean;
+  /** Aplica a taxa em dinheiro na entrega (devolução do valor ao estabelecimento). */
+  return_fee_apply_cash?: boolean;
+  /** Escopo: entregador próprio da loja. */
+  return_fee_own_delivery?: boolean;
+  /** Escopo: pedido enviado ao sistema de entregas / parceiro externo. */
+  return_fee_partner_delivery?: boolean;
 }
 
 /** Limite de caracteres espelhado no formulário do painel. */
@@ -182,6 +198,19 @@ const PIX_DIRECT_FIELDS = [
 
 const PIX_DIRECT_SQL =
   "alter table public.establishments add column if not exists pix_enabled boolean not null default false, add column if not exists pix_key_type text, add column if not exists pix_key text, add column if not exists pix_merchant_name text, add column if not exists pix_merchant_city text;";
+
+/** Colunas da migração 20261226000001 (taxa de retorno no pagamento na entrega). */
+const RETURN_FEE_FIELDS = [
+  "return_fee_enabled",
+  "return_fee_amount",
+  "return_fee_apply_card",
+  "return_fee_apply_cash",
+  "return_fee_own_delivery",
+  "return_fee_partner_delivery",
+] as const;
+
+const RETURN_FEE_SQL =
+  "alter table public.establishments add column if not exists return_fee_enabled boolean not null default false, add column if not exists return_fee_amount numeric(10,2) not null default 0, add column if not exists return_fee_apply_card boolean not null default true, add column if not exists return_fee_apply_cash boolean not null default true, add column if not exists return_fee_own_delivery boolean not null default true, add column if not exists return_fee_partner_delivery boolean not null default true;";
 
 function isMissingEstimateColumn(
   error: { code?: string | null; message?: string | null } | null
@@ -339,6 +368,17 @@ function isMissingPixDirectColumn(
     /pix_enabled|pix_key_type|pix_merchant_name|pix_merchant_city/i.test(
       message
     ) &&
+    (/does not exist/i.test(message) || /could not find/i.test(message))
+  );
+}
+
+/** Colunas da taxa de retorno ainda não migradas (migração 20261226000001)? */
+function isMissingReturnFeeColumn(
+  error: { code?: string | null; message?: string | null } | null
+): boolean {
+  const message = error?.message ?? "";
+  return (
+    /return_fee_/i.test(message) &&
     (/does not exist/i.test(message) || /could not find/i.test(message))
   );
 }
@@ -735,6 +775,84 @@ export async function PUT(request: Request) {
     }
   }
 
+  // ---- Taxa de retorno no pagamento na entrega (migração 20261226000001) ----
+  // A taxa só é cobrada em pedidos de ENTREGA com cartão (maquininha) ou
+  // dinheiro na entrega — ver `lib/returnFee.ts` (`computeReturnFee`), que é a
+  // mesma regra usada por `POST /api/orders`.
+  if (RETURN_FEE_FIELDS.some((field) => body[field] !== undefined)) {
+    const booleanFields = [
+      "return_fee_enabled",
+      "return_fee_apply_card",
+      "return_fee_apply_cash",
+      "return_fee_own_delivery",
+      "return_fee_partner_delivery",
+    ] as const;
+    for (const field of booleanFields) {
+      const value = body[field];
+      if (value === undefined) continue;
+      if (typeof value !== "boolean") {
+        return NextResponse.json(
+          { error: `${field} deve ser true ou false.` },
+          { status: 400 }
+        );
+      }
+      updateFields[field] = value;
+    }
+
+    if (body.return_fee_amount !== undefined) {
+      const amount = nonNegativeNumber(body.return_fee_amount);
+      if (amount == null || amount > RETURN_FEE_MAX_AMOUNT) {
+        return NextResponse.json(
+          {
+            error: `Informe um valor de taxa de retorno entre 0 e ${RETURN_FEE_MAX_AMOUNT} reais.`,
+          },
+          { status: 400 }
+        );
+      }
+      updateFields.return_fee_amount = Math.round(amount * 100) / 100;
+    }
+
+    // Consistência do que veio no request: ligar a taxa sem valor (ou sem
+    // forma/escopo) deixaria o checkout sem saber o que cobrar.
+    if (
+      updateFields.return_fee_enabled === true &&
+      "return_fee_amount" in updateFields &&
+      (updateFields.return_fee_amount as number) <= 0
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Informe um valor maior que zero para cobrar a taxa de retorno no pagamento na entrega.",
+        },
+        { status: 400 }
+      );
+    }
+    if (
+      updateFields.return_fee_apply_card === false &&
+      updateFields.return_fee_apply_cash === false
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Marque ao menos uma forma de pagamento na entrega (cartão na maquininha ou dinheiro) para a taxa de retorno.",
+        },
+        { status: 400 }
+      );
+    }
+    if (
+      updateFields.return_fee_own_delivery === false &&
+      updateFields.return_fee_partner_delivery === false
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Marque ao menos um escopo para a taxa de retorno (entregador próprio ou sistema de entregas/parceiro externo).",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
   // ---- Entrega e frete (migração 20261110000014) --------------------------
   if (body.delivery_type !== undefined) {
     if (body.delivery_type !== "fixed" && body.delivery_type !== "distance") {
@@ -961,7 +1079,7 @@ export async function PUT(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Informe ao menos um campo: `name`, `description`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `pix_enabled`, `pix_key_type`, `pix_key`, `pix_merchant_name`, `pix_merchant_city`, `logo_url`, `banner_url` ou configurações de entrega.",
+          "Informe ao menos um campo: `name`, `description`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `pix_enabled`, `pix_key_type`, `pix_key`, `pix_merchant_name`, `pix_merchant_city`, `return_fee_enabled`, `return_fee_amount`, `return_fee_apply_card`, `return_fee_apply_cash`, `return_fee_own_delivery`, `return_fee_partner_delivery`, `logo_url`, `banner_url` ou configurações de entrega.",
       },
       { status: 400 }
     );
@@ -1041,6 +1159,9 @@ export async function PUT(request: Request) {
   // Pix Direto (migração 20261130000001) — mesma tolerância: base legada sem as
   // colunas salva o restante do formulário e avisa via `warning`.
   const hasPixDirect = PIX_DIRECT_FIELDS.some((field) => field in updateFields);
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001) — mesma
+  // tolerância: base legada sem as colunas salva o restante e avisa.
+  const hasReturnFee = RETURN_FEE_FIELDS.some((field) => field in updateFields);
   // Número da loja (coluna `whatsapp`, migração 20261110000006) — base legada
   // sem a coluna não pode derrubar o restante do formulário.
   const hasWhatsAppNumber = "whatsapp" in updateFields;
@@ -1228,6 +1349,39 @@ export async function PUT(request: Request) {
             "As colunas do Pix Direto ainda não existem no banco. Execute a " +
             "migração 20261130000001_add_pix_direct_to_establishments.sql no SQL Editor do Supabase. " +
             `SQL: ${PIX_DIRECT_SQL}`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (
+    updateError &&
+    hasReturnFee &&
+    isMissingReturnFeeColumn(updateError)
+  ) {
+    const rest: Record<string, unknown> = { ...currentFields };
+    for (const field of RETURN_FEE_FIELDS) delete rest[field];
+
+    if (Object.keys(rest).length > 0) {
+      currentFields = rest;
+      ({ data: updated, error: updateError } = await runUpdate(
+        rest,
+        "description" in rest,
+        "opening_hours" in rest
+      ));
+      const returnFeeWarning =
+        "A taxa de retorno no pagamento na entrega ainda não foi gravada: as colunas da " +
+        "migração 20261226000001_add_return_fee_to_payment_on_delivery.sql não existem. " +
+        `Execute no SQL Editor do Supabase: ${RETURN_FEE_SQL}`;
+      warning = warning ? `${warning} ${returnFeeWarning}` : returnFeeWarning;
+    } else {
+      return NextResponse.json(
+        {
+          error:
+            "As colunas da taxa de retorno ainda não existem no banco. Execute a " +
+            "migração 20261226000001_add_return_fee_to_payment_on_delivery.sql no SQL Editor do Supabase. " +
+            `SQL: ${RETURN_FEE_SQL}`,
         },
         { status: 400 }
       );
@@ -1448,6 +1602,9 @@ export async function PUT(request: Request) {
     "accepted_debit_brands",
     // Pix Direto (migração 20261130000001) — mesmo tratamento.
     ...PIX_DIRECT_FIELDS,
+    // Taxa de retorno no pagamento na entrega (migração 20261226000001) —
+    // mesmo tratamento (fora do `select` base para tolerar bases legadas).
+    ...RETURN_FEE_FIELDS,
   ]) {
     if (field in currentFields) {
       deliveryUpdates[field] = currentFields[field];

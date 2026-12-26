@@ -20,6 +20,7 @@ import {
   orderStatusLabelForChannel,
 } from "@/lib/orderStatus";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
+import { returnInstructionLines } from "@/lib/returnFee";
 import { pdvServiceChannelLabel } from "@/lib/pdv";
 import { STORE_TIME_ZONE } from "@/lib/openingHours";
 
@@ -105,6 +106,15 @@ interface PrintOrderRow {
   meal_voucher?: string | null;
   card_type?: string | null;
   card_brand?: string | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001): valor já
+   * somado em `total` + o que o entregador precisa devolver à loja. Ausentes em
+   * bases legadas/pedidos antigos.
+   */
+  return_fee_amount?: unknown;
+  requires_pos_terminal?: unknown;
+  requires_cash_return?: unknown;
+  cash_return_reason?: unknown;
   change_for?: unknown;
   notes?: string | null;
   status?: string | null;
@@ -288,8 +298,14 @@ function computeDiscount(order: PrintOrderRow): number {
   if (explicit > 0) return explicit;
   const subtotal = readNumber(order.subtotal, 0);
   const deliveryFee = readNumber(order.delivery_fee, 0);
+  // A taxa de retorno (migração 20261226000001) também entra no total: sem ela
+  // a taxa apareceria impressa como se fosse desconto.
+  const returnFee = Math.max(0, readNumber(order.return_fee_amount, 0));
   const total = readNumber(order.total, 0);
-  return Math.max(0, Number((subtotal + deliveryFee - total).toFixed(2)));
+  return Math.max(
+    0,
+    Number((subtotal + deliveryFee + returnFee - total).toFixed(2))
+  );
 }
 
 function buildOrderReceiptData(
@@ -381,6 +397,13 @@ function buildOrderReceiptData(
   const deliveryFee = readNumber(order.delivery_fee, 0);
   const total = readNumber(order.total, 0);
   const discount = computeDiscount(order);
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001).
+  const returnFee = Math.max(0, readNumber(order.return_fee_amount, 0));
+  const returnLines = returnInstructionLines({
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    changeFor: readNumber(order.change_for, 0),
+  });
   const contextPayments = context.payments ?? [];
   const payments = contextPayments.length
     ? contextPayments.map((payment) => ({
@@ -405,6 +428,9 @@ function buildOrderReceiptData(
   const extraLines: string[] = [];
   if (payments.length === 0) extraLines.push(`Pagamento: ${primaryPayment}`);
   if (context.cash_warning) extraLines.push(context.cash_warning);
+  // O que precisa voltar para a loja: "Retornar maquininha" / "Retornar
+  // dinheiro" (com o troco, quando houver).
+  for (const line of returnLines) extraLines.push(`>> ${line}`);
   if (order.cancellation_reason) {
     extraLines.push(`Cancelado: ${readString(order.cancellation_reason, 300)}`);
   }
@@ -420,8 +446,9 @@ function buildOrderReceiptData(
     notes,
     items: mapOrderItems(order.items, true),
     totals: {
-      subtotal: subtotal || Math.max(0, total - deliveryFee + discount),
+      subtotal: subtotal || Math.max(0, total - deliveryFee - returnFee + discount),
       deliveryFee,
+      returnFee,
       discount,
       total,
     },

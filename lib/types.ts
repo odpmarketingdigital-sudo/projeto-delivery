@@ -353,6 +353,27 @@ export interface PanelOrder {
    * quando a loja não cadastrou bandeiras.
    */
   card_brand?: string | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (coluna `orders.return_fee_amount`,
+   * migração 20261226000001). `0`/ausente em pedidos sem a taxa e em pedidos
+   * antigos (anteriores à migração).
+   */
+  return_fee_amount?: number | null;
+  /**
+   * `true` quando o entregador precisa levar e devolver a maquininha
+   * (cartão/vale na entrega) — `orders.requires_pos_terminal`.
+   */
+  requires_pos_terminal?: boolean | null;
+  /**
+   * `true` quando o entregador recebe dinheiro e precisa devolvê-lo à loja
+   * (pagamento em dinheiro na entrega) — `orders.requires_cash_return`.
+   */
+  requires_cash_return?: boolean | null;
+  /**
+   * Motivo do retorno em dinheiro (`return_fee` | `payment_on_delivery`),
+   * coluna `orders.cash_return_reason`. `null` nas demais formas.
+   */
+  cash_return_reason?: string | null;
   change_for: number | null;
   notes: string | null;
   /**
@@ -612,6 +633,20 @@ export interface Establishment {
    * Normalize com `normalizeCardBrands` (`lib/cardBrands.ts`).
    */
   accepted_debit_brands?: unknown;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001).
+   * `return_fee_enabled` liga/desliga a cobrança; `return_fee_amount` é o valor
+   * fixo em R$; `return_fee_apply_card`/`return_fee_apply_cash` escolhem as
+   * formas de pagamento; `return_fee_own_delivery`/`return_fee_partner_delivery`
+   * escolhem o escopo (entregador próprio × sistema de entregas/parceiro).
+   * Normalize com `normalizeReturnFeeSettings` (`lib/returnFee.ts`).
+   */
+  return_fee_enabled?: boolean | null;
+  return_fee_amount?: number | string | null;
+  return_fee_apply_card?: boolean | null;
+  return_fee_apply_cash?: boolean | null;
+  return_fee_own_delivery?: boolean | null;
+  return_fee_partner_delivery?: boolean | null;
   /**
    * Fim do período de teste grátis (coluna `trial_ends_at`).
    * Ver `lib/subscriptions.ts` para a regra dos 30 dias.
@@ -977,6 +1012,24 @@ export interface StorefrontInfo {
    * `establishments.accepted_debit_brands`. Mesma regra da lista de crédito.
    */
   accepted_debit_brands?: string[];
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001). O
+   * checkout espelha a configuração da loja com `normalizeReturnFeeSettings`
+   * (`lib/returnFee.ts`) + `computeReturnFee` para exibir a taxa discriminada
+   * no resumo — o servidor recalcula tudo em `POST /api/orders`.
+   *
+   * `partner_delivery_active` é resolvido por `/api/menu`: `true` quando a loja
+   * envia os pedidos ao sistema de entregas/parceiro externo (webhook pronto ou
+   * Open Delivery ligado) — é o que decide qual escopo
+   * (`return_fee_own_delivery` × `return_fee_partner_delivery`) vale.
+   */
+  return_fee_enabled?: boolean;
+  return_fee_amount?: number;
+  return_fee_apply_card?: boolean;
+  return_fee_apply_cash?: boolean;
+  return_fee_own_delivery?: boolean;
+  return_fee_partner_delivery?: boolean;
+  partner_delivery_active?: boolean;
   /** Modelo de frete configurado pela loja. */
   delivery_type: DeliveryType;
   /** Distância inclusa na taxa base (km) — modelo por distância. */

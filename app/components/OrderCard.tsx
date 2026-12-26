@@ -21,6 +21,7 @@ import {
   cardPaymentDetailLabel,
 } from "@/lib/cardBrands";
 import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
+import { returnInstructionLines } from "@/lib/returnFee";
 
 interface OrderCardProps {
   order: PanelOrder;
@@ -212,6 +213,19 @@ export function OrderCard({
               💳{" "}
               {cardPaymentDetailLabel(order.card_type, order.card_brand) ||
                 "Cartão na entrega"}
+            </p>
+          )}
+          {/* Taxa de retorno no pagamento na entrega (migração 20261226000001):
+              o card lembra o entregador do que precisa devolver à loja. */}
+          {(order.requires_pos_terminal === true ||
+            order.requires_cash_return === true) && (
+            <p className="mt-1 text-[11px] font-bold text-amber-700">
+              ↩️{" "}
+              {returnInstructionLines({
+                requiresPosTerminal: order.requires_pos_terminal === true,
+                requiresCashReturn: order.requires_cash_return === true,
+                changeFor: order.change_for,
+              }).join(" · ")}
             </p>
           )}
           {/* Venda do PDV recebida em parcelas: parte do valor já entrou no

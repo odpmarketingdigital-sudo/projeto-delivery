@@ -23,6 +23,7 @@ import {
 import { CARD_PAYMENT_METHOD } from "@/lib/cardBrands";
 import { MEAL_VOUCHER_PAYMENT_METHOD } from "@/lib/mealVouchers";
 import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
+import { returnDeliveryInstructions } from "@/lib/returnFee";
 import { openDeliveryRecord } from "../http";
 import {
   OPEN_DELIVERY_EVENT_STATUS,
@@ -248,7 +249,21 @@ export function toOpenDeliveryOrderV14(input: {
 
   const notes = toOpenDeliveryText(order.notes);
   const couponCode = toOpenDeliveryText(order.coupon_code);
-  const observations = [notes, couponCode ? `Cupom: ${couponCode}` : null]
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): o
+  // contrato 1.4 não tem campo próprio de instrução, então o aviso para o
+  // entregador do PDV entra em `observations` (campo de texto livre do padrão),
+  // sem mexer em `notes` do pedido: "LEVAR MAQUININHA DE CARTÃO (e retornar à
+  // loja)" / "PAGAMENTO EM DINHEIRO — retornar valor à loja (troco para R$ …)".
+  const returnInstructions = returnDeliveryInstructions({
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    changeFor,
+  }).join(" · ");
+  const observations = [
+    notes,
+    returnInstructions || null,
+    couponCode ? `Cupom: ${couponCode}` : null,
+  ]
     .filter((value): value is string => Boolean(value))
     .join(" | ");
 

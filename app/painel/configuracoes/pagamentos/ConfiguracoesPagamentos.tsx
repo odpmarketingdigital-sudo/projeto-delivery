@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import Link from "next/link";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
 import type { Establishment } from "@/lib/types";
@@ -49,6 +50,11 @@ import { useUnsavedChangesGuard } from "../components/useUnsavedChangesGuard";
  *  - **Vale-Refeição / Alimentação**: bandeiras aceitas presencialmente na
  *    entrega (maquininha);
  *  - **Cartão de Crédito / Débito**: bandeiras aceitas na entrega, por tipo.
+ *
+ * A **taxa de retorno (pagamento na entrega)** — valor cobrado quando o
+ * entregador leva a maquininha ou recebe dinheiro — saiu desta página e vive em
+ * `/painel/configuracoes/entrega`, junto das regras de entrega; aqui fica só um
+ * aviso discreto apontando para lá.
  *
  * Todos os blocos são gravados por `PUT /api/establishment` num único request
  * (barra sticky), enviando apenas os blocos alterados. O rascunho guarda o id
@@ -532,6 +538,20 @@ export function ConfiguracoesPagamentos() {
             />
           )}
         </SettingsPageHeader>
+
+        {/* Atalho discreto: a taxa de retorno (levar maquininha/dinheiro na
+            entrega) foi movida para a página de Entrega e Frete. */}
+        <p className="text-xs text-slate-500">
+          Quer cobrar taxa de retorno para levar{" "}
+          <strong>maquininha ou dinheiro</strong>? Configure em{" "}
+          <Link
+            href="/painel/configuracoes/entrega"
+            className="font-semibold text-amber-600 underline-offset-2 hover:underline"
+          >
+            Entrega e Frete
+          </Link>
+          .
+        </p>
 
         {estError && (
           <p

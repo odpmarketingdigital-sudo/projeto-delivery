@@ -51,6 +51,11 @@ interface TrackerOrder {
   } | null;
   subtotal: number;
   delivery_fee: number;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001) — já
+   * somada em `total`. `0` em pedidos sem a taxa/antigos.
+   */
+  return_fee_amount: number;
   total: number;
   payment_method: string;
   /**
@@ -229,6 +234,7 @@ function normalizeTracker(raw: unknown): TrackerOrder | null {
         : null,
     subtotal: num(r.subtotal),
     delivery_fee: num(r.delivery_fee),
+    return_fee_amount: num(r.return_fee_amount),
     total: num(r.total),
     payment_method: typeof r.payment_method === "string" ? r.payment_method : "—",
     meal_voucher: typeof r.meal_voucher === "string" ? r.meal_voucher : null,
@@ -893,6 +899,16 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
                     : "Grátis"}
               </span>
             </div>
+            {order.return_fee_amount > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-500 dark:text-gray-400">
+                  Taxa de retorno (pagamento na entrega)
+                </span>
+                <span className="tabular-nums text-gray-700 dark:text-gray-200">
+                  {formatBRL(order.return_fee_amount)}
+                </span>
+              </div>
+            )}
           </div>
           <div className="mt-3 flex items-center justify-between border-t border-gray-200 pt-3 dark:border-gray-700">
             <span className="text-sm font-semibold text-gray-900 dark:text-white">Total</span>

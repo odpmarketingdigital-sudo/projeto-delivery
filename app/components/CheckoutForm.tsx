@@ -48,6 +48,11 @@ import {
   type CardType,
 } from "@/lib/cardBrands";
 import {
+  computeReturnFee,
+  normalizeReturnFeeSettings,
+  RETURN_FEE_LABEL,
+} from "@/lib/returnFee";
+import {
   getCustomerProfile,
   readSavedCustomerPhone,
   saveCustomerProfile,
@@ -1440,12 +1445,27 @@ export function CheckoutForm({ slug }: { slug?: string }) {
   const minOrderMessage = describeMinOrderShortfall(minOrderValue, subtotal);
   const minOrderBlocked = minOrderMessage != null;
 
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): mesma
+  // regra do servidor (`computeReturnFee`, em `lib/returnFee.ts`). Só incide em
+  // pedidos de ENTREGA com cartão/vale na maquininha ou dinheiro na entrega —
+  // pagamento online/Pix e retirada no balcão ficam de fora. O servidor
+  // recalcula o valor em `POST /api/orders`.
+  const returnFeeQuote = computeReturnFee({
+    settings: normalizeReturnFeeSettings(establishment),
+    orderType: isTableOrder ? "retirada" : orderType,
+    paymentMethod: payment || null,
+    partnerDeliveryActive: establishment?.partner_delivery_active === true,
+    serviceChannel: isTableOrder ? "table" : null,
+  });
+  const returnFee = returnFeeQuote.amount;
+
   const grandTotal =
     effectiveCount > 0
       ? Math.max(
           0,
           subtotal +
-            (deliveryFeeKnown ? deliveryFee : 0) -
+            (deliveryFeeKnown ? deliveryFee : 0) +
+            returnFee -
             couponDiscount -
             loyaltyDiscount
         )
@@ -3057,6 +3077,12 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                         : "A calcular"}
                 </dd>
               </div>
+              {returnFee > 0 && (
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400">
+                  <dt>{RETURN_FEE_LABEL}</dt>
+                  <dd className="tabular-nums">{formatBRL(returnFee)}</dd>
+                </div>
+              )}
               {!noDelivery && deliveryQuote && deliveryQuote.warnings.length > 0 && (
                 <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
                   {deliveryQuote.warnings.join(" ")}
@@ -3596,6 +3622,17 @@ export function CheckoutForm({ slug }: { slug?: string }) {
             >
               Forma de Pagamento
             </h2>
+
+            {/* Taxa de retorno no pagamento na entrega: o cliente vê o acréscimo
+                assim que escolhe cartão (maquininha) ou dinheiro na entrega. */}
+            {returnFee > 0 && (
+              <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+                <strong>{RETURN_FEE_LABEL}:</strong> {formatBRL(returnFee)} —{" "}
+                {returnFeeQuote.requiresPosTerminal
+                  ? "o entregador leva a maquininha e precisa devolvê-la à loja."
+                  : "o entregador precisa devolver o dinheiro recebido à loja."}
+              </p>
+            )}
 
             <div
               id="field-pagamento"

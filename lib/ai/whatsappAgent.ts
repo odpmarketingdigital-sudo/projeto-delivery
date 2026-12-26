@@ -18,6 +18,10 @@
 
 import { normalizeMealVouchers } from "@/lib/mealVouchers";
 import { normalizeCardBrands } from "@/lib/cardBrands";
+import {
+  isReturnFeeConfigured,
+  normalizeReturnFeeSettings,
+} from "@/lib/returnFee";
 import { describeNextOpening, isStoreOpen } from "@/lib/openingHours";
 import { SITE_URL } from "@/lib/site";
 import type { AiPersonality } from "@/lib/types";
@@ -308,6 +312,23 @@ export function buildStoreBlock(
     lines.push(`- Taxa de entrega: ${formatPriceBRL(deliveryFee)}`);
   } else {
     lines.push("- Entrega: sem taxa de entrega informada");
+  }
+
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): a IA só
+  // cita quando a loja configurou a cobrança.
+  const returnFee = normalizeReturnFeeSettings(store);
+  if (isReturnFeeConfigured(returnFee)) {
+    const returnFeeForms = [
+      returnFee.applyCard ? "cartão/vale na maquininha" : null,
+      returnFee.applyCash ? "dinheiro" : null,
+    ]
+      .filter(Boolean)
+      .join(" ou ");
+    lines.push(
+      `- Taxa de retorno no pagamento na entrega: ${formatPriceBRL(
+        returnFee.amount
+      )} nos pedidos de entrega pagos em ${returnFeeForms} (não vale para Pix/pagamento online nem retirada no balcão)`
+    );
   }
 
   const etaMin = firstPositive(store.estimated_delivery_time_min);

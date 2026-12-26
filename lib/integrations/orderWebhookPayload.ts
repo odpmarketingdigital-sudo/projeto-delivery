@@ -9,6 +9,10 @@
 
 import { orderDeliveryType, type OrderDeliveryType } from "@/lib/orderStatus";
 import {
+  normalizeCashReturnReason,
+  returnDeliveryInstructions,
+} from "@/lib/returnFee";
+import {
   WEBHOOK_PAYLOAD_VERSION,
   WEBHOOK_TEST_EVENT,
   type WebhookEvent,
@@ -52,6 +56,15 @@ export interface WebhookOrderSource {
   delivery_distance_km?: unknown;
   delivery_duration_minutes?: unknown;
   delivery_distance_source?: unknown;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001):
+   * `return_fee_amount` (R$, já somado em `total`), `requires_pos_terminal`,
+   * `requires_cash_return` e `cash_return_reason`.
+   */
+  return_fee_amount?: unknown;
+  requires_pos_terminal?: unknown;
+  requires_cash_return?: unknown;
+  cash_return_reason?: unknown;
 }
 
 export interface OrderWebhookAddress {
@@ -109,6 +122,31 @@ export interface OrderWebhookPayload {
     estimated_delivery_at: string | null;
     subtotal: number;
     delivery_fee: number;
+    /**
+     * Taxa de retorno no pagamento na entrega (migração 20261226000001), em
+     * CENTAVOS. `0` quando o pedido não tem a taxa. Já está somada em `total`
+     * (`subtotal + delivery_fee + return_fee - discount_amount = total`).
+     */
+    return_fee_cents: number;
+    /** `true` = o entregador leva a maquininha e precisa devolvê-la à loja. */
+    requires_pos_terminal: boolean;
+    /** `true` = o entregador recebe dinheiro e precisa devolvê-lo à loja. */
+    requires_cash_return: boolean;
+    /**
+     * Motivo do retorno em dinheiro: `return_fee` (taxa de retorno cobrada em
+     * dinheiro) ou `payment_on_delivery` (só o valor do pedido). `null` quando
+     * não há dinheiro a devolver.
+     */
+    cash_return_reason: string | null;
+    /**
+     * Instruções textuais para o entregador/operador do parceiro, prontas para
+     * exibir na tela do entregador. `null` quando o pedido não tem nada a
+     * devolver à loja. Composição:
+     *  - cartão/vale na maquininha → `"LEVAR MAQUININHA DE CARTÃO (e retornar à loja)"`;
+     *  - dinheiro na entrega → `"PAGAMENTO EM DINHEIRO — retornar valor à loja"`
+     *    (+ `"(troco para R$ 50,00)"` quando o cliente informou troco).
+     */
+    delivery_instructions: string | null;
     discount_amount: number;
     total: number;
     payment_method: string | null;
@@ -291,6 +329,15 @@ export function buildOrderWebhookPayload(input: {
   const deliveryType = resolveWebhookDeliveryType(order);
   const changeFor = toOptionalMoney(order.change_for);
 
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): texto
+  // pronto para o entregador/sistema parceiro ler — independe de o parceiro
+  // interpretar as flags booleanas.
+  const deliveryInstructions = returnDeliveryInstructions({
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    changeFor,
+  });
+
   return {
     id: input.eventId,
     event: input.event,
@@ -315,6 +362,16 @@ export function buildOrderWebhookPayload(input: {
       estimated_delivery_at: toText(order.estimated_delivery_at),
       subtotal: toMoney(order.subtotal),
       delivery_fee: toMoney(order.delivery_fee),
+      // Taxa de retorno no pagamento na entrega (migração 20261226000001):
+      // campos opcionais e não-destrutivos (pedidos sem a taxa → 0/false/null).
+      return_fee_cents: Math.round(toMoney(order.return_fee_amount) * 100),
+      requires_pos_terminal: order.requires_pos_terminal === true,
+      requires_cash_return: order.requires_cash_return === true,
+      cash_return_reason: normalizeCashReturnReason(order.cash_return_reason),
+      delivery_instructions:
+        deliveryInstructions.length > 0
+          ? deliveryInstructions.join(" · ")
+          : null,
       discount_amount: toMoney(order.discount_amount),
       total: toMoney(order.total),
       payment_method: toText(order.payment_method),

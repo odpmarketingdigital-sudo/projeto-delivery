@@ -105,7 +105,7 @@ seção, agrupadas em **Configurações** na sidebar (`app/painel/configuracoes/
 | --- | --- | --- |
 | `/painel/configuracoes/loja` | Dados da Loja (nome, descrição, link) + Identidade visual (logo/banner) | `PUT /api/establishment` + Supabase Storage |
 | `/painel/configuracoes/horario` | Horário de funcionamento (7 dias) | `PUT /api/establishment` (`opening_hours`) |
-| `/painel/configuracoes/entrega` | Entrega e Frete + Pedido mínimo + endereço/origem do frete | `PUT /api/establishment` (+ `GET /api/geocode`) |
+| `/painel/configuracoes/entrega` | Entrega e Frete + Pedido mínimo + endereço/origem do frete + Taxa de retorno (pagamento na entrega) | `PUT /api/establishment` (+ `GET /api/geocode`) |
 | `/painel/configuracoes/pagamentos` | Pix Direto, Vale-Refeição e Cartão na entrega | `PUT /api/establishment` |
 | `/painel/configuracoes/salao` | Modo garçom (PIN) e atalho para Mesas | `/api/establishment/waiter-pin` |
 | `/painel/configuracoes/impressao` | Impressão térmica e agente local | `/api/print/*` |
@@ -349,6 +349,56 @@ no Asaas (`/api/billing/*` e `POST /api/asaas/webhook`).
 - Base sem as colunas `orders.card_type`/`card_brand`: o pedido continua sendo
   gravado e o tipo/bandeira é anexado às observações (`cardPaymentNote`), sem
   perder a informação.
+
+### Taxa de retorno no pagamento na entrega
+
+- **Configuração** em `/painel/configuracoes/entrega` (card "Taxa de retorno
+  (pagamento na entrega)", logo após "Pedido mínimo"; a página de Pagamentos
+  apenas aponta para lá): interruptor **"Cobrar taxa de retorno no pagamento
+  na entrega"**, valor fixo em R$ (`return_fee_amount`), checkboxes das formas
+  de pagamento (**Cartão na entrega (maquininha)** — inclui vale-refeição — e
+  **Dinheiro na entrega (devolução do valor ao estabelecimento)**) e o seletor
+  de escopo (**Entregador próprio** e/ou **Sistema de entregas / parceiro
+  externo**). Colunas em `establishments`: `return_fee_enabled`,
+  `return_fee_amount`, `return_fee_apply_card`, `return_fee_apply_cash`,
+  `return_fee_own_delivery`, `return_fee_partner_delivery` (migração
+  `20261226000001_add_return_fee_to_payment_on_delivery.sql`; `PUT
+  /api/establishment` responde com `warning` quando a base ainda não tem as
+  colunas);
+- **Regra única** em [`lib/returnFee.ts`](lib/returnFee.ts) (`computeReturnFee`),
+  usada pelo checkout, por `POST /api/orders` e por `/api/menu`: a taxa só é
+  cobrada em pedidos de **entrega**, na forma de pagamento marcada e no escopo
+  compatível com a rota logística ([`lib/partnerDelivery.ts`](lib/partnerDelivery.ts)
+  resolve webhook pronto/Open Delivery ativo = parceiro externo; caso contrário,
+  entregador próprio). Pix Direto, Pix Online, Pix na entrega, retirada no
+  balcão e mesa **nunca** recebem a taxa;
+- **Pedido**: o servidor soma a taxa ao `total` e grava `orders.return_fee_amount`,
+  `orders.requires_pos_terminal` (cartão/vale → "Retornar maquininha"),
+  `orders.requires_cash_return` ("Retornar dinheiro") e
+  `orders.cash_return_reason` (`return_fee` | `payment_on_delivery`). Base sem as
+  colunas: o pedido mantém o total e a taxa/instruções vão para as observações;
+- **Exibição**: o resumo do checkout, o modal de detalhes do painel, o cupom
+  térmico (`lib/escpos`/`lib/printQueue`, incluindo a fila ESC/POS com "Taxa de
+  retorno" + ">> Retornar maquininha/dinheiro"), o rastreio (`/pedido/[id]`) e
+  "Meus Pedidos" (`/[slug]/pedidos`) mostram **"Taxa de retorno (pagamento na
+  entrega)"**; o card do Kanban e o resumo do WhatsApp
+  ([`lib/whatsappOrder.ts`](lib/whatsappOrder.ts), também usado no alerta
+  automático de novo pedido) reforçam o que precisa voltar para a loja (com o
+  troco, quando houver);
+- **Webhook/sistema de entregas**: [`lib/integrations/orderWebhookPayload.ts`](lib/integrations/orderWebhookPayload.ts)
+  envia `order.return_fee_cents` (centavos), `order.requires_pos_terminal`,
+  `order.requires_cash_return`, `order.cash_return_reason` e
+  `order.delivery_instructions` — este último é o **aviso em texto pronto para
+  o entregador** (`returnDeliveryInstructions`, em [`lib/returnFee.ts`](lib/returnFee.ts)):
+  `"LEVAR MAQUININHA DE CARTÃO (e retornar à loja)"` ou
+  `"PAGAMENTO EM DINHEIRO — retornar valor à loja"` (+ `(troco para R$ 50,00)`).
+  Campos opcionais e não-destrutivos, documentados em
+  [`docs/parceiro-webhook.md`](docs/parceiro-webhook.md) §5, com exemplos de
+  cartão e de dinheiro;
+- **Open Delivery (1.4)**: como o contrato não tem campo próprio de instrução, o
+  mesmo aviso vai em `observations` do payload do pedido (junto de `orders.notes`
+  e do `Cupom: XYZ`), sem alterar `otherFees` nem `orderAmount` — ver
+  [`docs/open-delivery.md`](docs/open-delivery.md).
 
 ### Box expansível das formas de pagamento
 

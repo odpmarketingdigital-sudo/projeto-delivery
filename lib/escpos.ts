@@ -56,6 +56,11 @@ export interface EscPosPayment {
 export interface EscPosTotals {
   subtotal: number;
   deliveryFee?: number;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001) — já
+   * somada em `total`. Impressa como "Taxa de retorno" quando > 0.
+   */
+  returnFee?: number;
   discount?: number;
   total: number;
 }
@@ -472,6 +477,14 @@ function finishEscPosReceipt(
         buffer,
         "Entrega",
         formatEscPosCurrency(data.totals.deliveryFee ?? 0)
+      );
+    }
+    // Taxa de retorno no pagamento na entrega (migração 20261226000001).
+    if ((data.totals.returnFee ?? 0) > 0) {
+      writePair(
+        buffer,
+        "Taxa de retorno",
+        formatEscPosCurrency(data.totals.returnFee ?? 0)
       );
     }
     if ((data.totals.discount ?? 0) > 0) {

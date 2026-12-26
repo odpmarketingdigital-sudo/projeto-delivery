@@ -22,6 +22,11 @@
 
 import { paymentMethodLabel } from "@/lib/paymentLabels";
 import {
+  RETURN_FEE_LABEL,
+  returnInstructionLines,
+  type CashReturnReason,
+} from "@/lib/returnFee";
+import {
   formatWhatsAppPhoneForDisplay,
   normalizeWhatsAppNumber,
 } from "@/lib/whatsappPhone";
@@ -92,6 +97,17 @@ export interface WhatsAppOrderSummaryInput {
    */
   cardBrand?: string | null;
   changeFor?: number | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001) — valor
+   * já incluído em `total`. `0`/ausente = pedido sem a taxa.
+   */
+  returnFee?: number | null;
+  /** O entregador precisa levar e devolver a maquininha. */
+  requiresPosTerminal?: boolean | null;
+  /** O entregador recebe dinheiro e precisa devolvê-lo à loja. */
+  requiresCashReturn?: boolean | null;
+  /** Motivo do retorno em dinheiro (`return_fee` | `payment_on_delivery`). */
+  cashReturnReason?: CashReturnReason | string | null;
   notes?: string | null;
   estimatedDeliveryTime?: string | null;
   /**
@@ -274,6 +290,17 @@ export function buildOrderWhatsAppMessage(
   ) {
     lines.push(`Troco para: ${formatWhatsAppCurrency(input.changeFor)}`);
   }
+  // O que precisa voltar para a loja (taxa de retorno no pagamento na
+  // entrega — migração 20261226000001). É o alerta que o entregador recebe.
+  const returnLines = returnInstructionLines({
+    requiresPosTerminal: input.requiresPosTerminal === true,
+    requiresCashReturn: input.requiresCashReturn === true,
+    changeFor: input.changeFor,
+  });
+  if (returnLines.length > 0) {
+    lines.push("*Retorno à loja*");
+    for (const line of returnLines) lines.push(`• ${line}`);
+  }
   lines.push("");
 
   lines.push("*Resumo*");
@@ -296,6 +323,13 @@ export function buildOrderWhatsAppMessage(
       isPickup ? "sem taxa" : formatWhatsAppCurrency(input.deliveryFee)
     }`
   );
+  const returnFee =
+    typeof input.returnFee === "number" && Number.isFinite(input.returnFee)
+      ? input.returnFee
+      : 0;
+  if (returnFee > 0) {
+    lines.push(`${RETURN_FEE_LABEL}: ${formatWhatsAppCurrency(returnFee)}`);
+  }
   lines.push(`*Total: ${formatWhatsAppCurrency(input.total)}*`);
 
   if (input.estimatedDeliveryTime?.trim()) {

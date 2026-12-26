@@ -25,10 +25,15 @@ import {
   parseCurrencyInput,
 } from "@/lib/currency";
 import { normalizeMinOrderValue } from "@/lib/minOrder";
+import {
+  normalizeReturnFeeSettings,
+  RETURN_FEE_MAX_AMOUNT,
+} from "@/lib/returnFee";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsEstablishmentSelect } from "../components/SettingsEstablishmentSelect";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
 import { SettingsSaveBar } from "../components/SettingsSaveBar";
+import { SettingsSwitchRow } from "../components/SettingsSwitchRow";
 import { SettingsToast } from "../components/SettingsToast";
 import { useEstablishmentSettings } from "../components/useEstablishmentSettings";
 import { useUnsavedChangesGuard } from "../components/useUnsavedChangesGuard";
@@ -42,7 +47,11 @@ import { useUnsavedChangesGuard } from "../components/useUnsavedChangesGuard";
  *    inclusa, taxa base, valor por km excedente, raio máximo, previsão de
  *    entrega e o endereço da loja — geocodificado por `/api/geocode` para
  *    gravar `store_latitude`/`store_longitude` como origem do cálculo;
- *  - **Pedido mínimo**: valor mínimo do subtotal (sem frete); `0,00` desativa.
+ *  - **Pedido mínimo**: valor mínimo do subtotal (sem frete); `0,00` desativa;
+ *  - **Taxa de retorno (pagamento na entrega)**: valor fixo cobrado quando o
+ *    entregador leva a maquininha (cartão/vale) ou recebe dinheiro na porta —
+ *    card movido de `/painel/configuracoes/pagamentos` para ficar junto das
+ *    regras de entrega (migração `20261226000001`).
  *
  * O salvamento é único (barra sticky) e envia somente os blocos alterados, por
  * `PUT /api/establishment`. O rascunho local guarda o id da loja de origem;
@@ -64,6 +73,21 @@ interface DeliveryFormState {
   store_address: string;
   estimated_delivery_time_min: string;
   estimated_delivery_time_max: string;
+}
+
+/** Campos da taxa de retorno no pagamento na entrega (espelha `establishments.return_fee_*`). */
+interface ReturnFeeFormState {
+  enabled: boolean;
+  /** Valor fixo em R$ como texto do input (`"5,00"`). */
+  amount: string;
+  /** Aplica em cartão/vale na entrega (maquininha). */
+  applyCard: boolean;
+  /** Aplica em dinheiro na entrega (devolução do valor ao estabelecimento). */
+  applyCash: boolean;
+  /** Escopo: entregador próprio da loja. */
+  ownDelivery: boolean;
+  /** Escopo: pedido enviado ao sistema de entregas / parceiro externo. */
+  partnerDelivery: boolean;
 }
 
 interface StoreLocationState {
@@ -148,6 +172,12 @@ interface MinOrderDraft {
   value: string;
 }
 
+/** Rascunho local da taxa de retorno (com o id da loja de origem). */
+interface ReturnFeeDraft {
+  establishmentId: string;
+  form: ReturnFeeFormState;
+}
+
 /**
  * Localização em memória (resultado da API ou "sem localização") para a loja
  * selecionada. `location: null` representa "as coordenadas salvas não valem
@@ -177,6 +207,9 @@ export function ConfiguracoesEntrega() {
 
   const [draft, setDraft] = useState<DeliveryDraft | null>(null);
   const [minOrderDraft, setMinOrderDraft] = useState<MinOrderDraft | null>(null);
+  const [returnFeeDraft, setReturnFeeDraft] = useState<ReturnFeeDraft | null>(
+    null
+  );
   const [locationOverride, setLocationOverride] =
     useState<LocationOverride | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -252,6 +285,20 @@ export function ConfiguracoesEntrega() {
     [establishment?.min_order_value]
   );
 
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): base de
+  // comparação do rascunho. Base legada sem as colunas cai no padrão desligado.
+  const savedReturnFee = useMemo<ReturnFeeFormState>(() => {
+    const settings = normalizeReturnFeeSettings(establishment);
+    return {
+      enabled: settings.enabled,
+      amount: formatCurrencyValue(settings.amount),
+      applyCard: settings.applyCard,
+      applyCash: settings.applyCash,
+      ownDelivery: settings.ownDelivery,
+      partnerDelivery: settings.partnerDelivery,
+    };
+  }, [establishment]);
+
   const activeDraft =
     draft && draft.establishmentId === selectedId ? draft : null;
   const deliveryForm = activeDraft?.form ?? savedForm;
@@ -261,6 +308,12 @@ export function ConfiguracoesEntrega() {
       ? minOrderDraft
       : null;
   const minOrderValue = activeMinOrderDraft?.value ?? savedMinOrder;
+
+  const activeReturnFeeDraft =
+    returnFeeDraft && returnFeeDraft.establishmentId === selectedId
+      ? returnFeeDraft
+      : null;
+  const returnFee = activeReturnFeeDraft?.form ?? savedReturnFee;
 
   const storeLocation =
     locationOverride && locationOverride.establishmentId === selectedId
@@ -273,7 +326,14 @@ export function ConfiguracoesEntrega() {
   const minOrderDirty =
     activeMinOrderDraft?.value != null &&
     activeMinOrderDraft.value !== savedMinOrder;
-  const isDirty = deliveryDirty || minOrderDirty;
+  const returnFeeDirty =
+    returnFee.enabled !== savedReturnFee.enabled ||
+    returnFee.amount !== savedReturnFee.amount ||
+    returnFee.applyCard !== savedReturnFee.applyCard ||
+    returnFee.applyCash !== savedReturnFee.applyCash ||
+    returnFee.ownDelivery !== savedReturnFee.ownDelivery ||
+    returnFee.partnerDelivery !== savedReturnFee.partnerDelivery;
+  const isDirty = deliveryDirty || minOrderDirty || returnFeeDirty;
 
   useUnsavedChangesGuard(isDirty);
 
@@ -319,6 +379,18 @@ export function ConfiguracoesEntrega() {
         setIsGeocodingStore(false);
       }
     }
+    setSaveError(null);
+    setSaveWarning(null);
+  };
+
+  /** Atualiza um campo da taxa de retorno no pagamento na entrega. */
+  const updateReturnFee = (patch: Partial<ReturnFeeFormState>) => {
+    if (!selectedId) return;
+    setReturnFeeDraft((prev) => {
+      const base =
+        prev && prev.establishmentId === selectedId ? prev.form : savedReturnFee;
+      return { establishmentId: selectedId, form: { ...base, ...patch } };
+    });
     setSaveError(null);
     setSaveWarning(null);
   };
@@ -462,7 +534,7 @@ export function ConfiguracoesEntrega() {
   ]);
 
   /**
-   * Salva os blocos alterados (entrega e/ou pedido mínimo) via
+   * Salva os blocos alterados (entrega, pedido mínimo e taxa de retorno) via
    * `PUT /api/establishment`, com as mesmas validações do antigo formulário.
    * A origem do frete é geocodificada aqui quando o endereço ainda não foi
    * confirmado nesta sessão — exatamente como o botão "Buscar localização".
@@ -611,6 +683,67 @@ export function ConfiguracoesEntrega() {
         : "Configurações de entrega salvas. O checkout já usa as novas regras.";
     }
 
+    // ---- Taxa de retorno no pagamento na entrega (migração 20261226000001) --
+    if (returnFeeDirty) {
+      const amount = parseCurrencyInput(returnFee.amount);
+      if (
+        !Number.isFinite(amount) ||
+        amount < 0 ||
+        amount > RETURN_FEE_MAX_AMOUNT
+      ) {
+        setSaveError(
+          `Informe um valor de taxa de retorno entre R$ 0,00 e R$ ${formatCurrencyValue(
+            RETURN_FEE_MAX_AMOUNT
+          )}.`
+        );
+        return;
+      }
+      if (returnFee.enabled && amount <= 0) {
+        setSaveError(
+          "Para cobrar a taxa de retorno informe um valor maior que zero."
+        );
+        return;
+      }
+      if (returnFee.enabled && !returnFee.applyCard && !returnFee.applyCash) {
+        setSaveError(
+          "Marque ao menos uma forma de pagamento na entrega (cartão na maquininha ou dinheiro)."
+        );
+        return;
+      }
+      if (
+        returnFee.enabled &&
+        !returnFee.ownDelivery &&
+        !returnFee.partnerDelivery
+      ) {
+        setSaveError(
+          "Marque ao menos um escopo para a taxa de retorno (entregador próprio ou sistema de entregas/parceiro externo)."
+        );
+        return;
+      }
+      Object.assign(body, {
+        return_fee_enabled: returnFee.enabled,
+        return_fee_amount: amount,
+        return_fee_apply_card: returnFee.applyCard,
+        return_fee_apply_cash: returnFee.applyCash,
+        return_fee_own_delivery: returnFee.ownDelivery,
+        return_fee_partner_delivery: returnFee.partnerDelivery,
+      });
+      const formsLabel = [
+        returnFee.applyCard ? "cartão na entrega" : null,
+        returnFee.applyCash ? "dinheiro na entrega" : null,
+      ]
+        .filter(Boolean)
+        .join(" e ");
+      const returnFeeMessage = returnFee.enabled
+        ? `Taxa de retorno (pagamento na entrega) salva (R$ ${formatCurrencyValue(
+            amount
+          )}). O checkout já soma a taxa em ${formsLabel}.`
+        : "Taxa de retorno (pagamento na entrega) desativada — o checkout não cobra mais a taxa.";
+      successMessage = successMessage
+        ? `${successMessage} ${returnFeeMessage}`
+        : returnFeeMessage;
+    }
+
     setIsSaving(true);
     setSaveError(null);
     setSaveWarning(null);
@@ -667,6 +800,9 @@ export function ConfiguracoesEntrega() {
       if (!minOrderDirty || saved?.min_order_value !== undefined) {
         setMinOrderDraft(null);
       }
+      if (!returnFeeDirty || saved?.return_fee_enabled !== undefined) {
+        setReturnFeeDraft(null);
+      }
 
       setSaveWarning(warning);
       setToast(
@@ -689,12 +825,17 @@ export function ConfiguracoesEntrega() {
     lookupStoreLocation,
     minOrderDirty,
     minOrderValue,
+    returnFee,
+    returnFeeDirty,
     selectedId,
     storeLocation,
   ]);
 
   const isLoading = isEstablishmentLoading || isSettingsLoading;
   const hasEstablishment = Boolean(establishment) && !loadError;
+  // Colunas da taxa de retorno ainda não migradas (migração 20261226000001).
+  const returnFeeColumnsPending =
+    Boolean(establishment) && establishment?.return_fee_enabled === undefined;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -703,7 +844,7 @@ export function ConfiguracoesEntrega() {
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 overflow-x-hidden p-4 sm:p-6 lg:p-8">
         <SettingsPageHeader
           title="Entrega e Frete"
-          description="Como a taxa de entrega é calculada, o raio atendido, a previsão informada ao cliente e o pedido mínimo do checkout."
+          description="Como a taxa de entrega é calculada, o raio atendido, a previsão informada ao cliente, o pedido mínimo e a taxa de retorno no pagamento na entrega."
         >
           {isSuperAdmin && (
             <SettingsEstablishmentSelect
@@ -1090,6 +1231,197 @@ export function ConfiguracoesEntrega() {
                   </p>
                 </div>
               </div>
+            </SettingsCard>
+
+            {/* Taxa de retorno no pagamento na entrega (migração 20261226000001) */}
+            <SettingsCard
+              title="Taxa de retorno (pagamento na entrega)"
+              dotClassName="bg-amber-400"
+              aside={
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    returnFee.enabled
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  <span aria-hidden="true">
+                    {returnFee.enabled ? "🟠" : "⚪"}
+                  </span>
+                  {returnFee.enabled
+                    ? "Taxa cobrada no checkout"
+                    : "Taxa desligada"}
+                </span>
+              }
+              description={
+                <>
+                  Cobra um valor fixo nos pedidos de <strong>entrega</strong> em
+                  que o pagamento é feito na porta: o entregador leva a
+                  maquininha (cartão/vale) ou recebe dinheiro e precisa devolver
+                  o valor à loja. A taxa entra no total do pedido como{" "}
+                  <strong>“Taxa de retorno (pagamento na entrega)”</strong> e não
+                  vale para pagamento online/Pix, retirada no balcão nem mesa.
+                </>
+              }
+            >
+              <SettingsSwitchRow
+                title="Cobrar taxa de retorno no pagamento na entrega"
+                description="Desligado, o checkout não cobra a taxa nem imprime “Retornar maquininha/dinheiro”."
+                checked={returnFee.enabled}
+                onChange={(next) => updateReturnFee({ enabled: next })}
+                switchLabel="taxa de retorno"
+                disabled={!selectedId || isSaving}
+              />
+
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="return-fee-amount"
+                    className="mb-1.5 block text-sm font-medium text-slate-700"
+                  >
+                    Valor da taxa (R$)
+                  </label>
+                  <input
+                    id="return-fee-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={returnFee.amount}
+                    onChange={(event) =>
+                      updateReturnFee({
+                        amount: formatCurrencyInput(event.target.value),
+                      })
+                    }
+                    placeholder="0,00"
+                    disabled={!selectedId || isSaving}
+                    className={deliveryInputClass}
+                  />
+                  <p className="mt-1 text-xs text-slate-500">
+                    Valor fixo por pedido (até R${" "}
+                    {formatCurrencyValue(RETURN_FEE_MAX_AMOUNT)}), somado uma
+                    única vez ao total.
+                  </p>
+                </div>
+              </div>
+
+              <fieldset className="mt-4">
+                <legend className="mb-2 block text-sm font-medium text-slate-700">
+                  Aplicar nas formas de pagamento na entrega
+                </legend>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition ${
+                      returnFee.applyCard
+                        ? "border-amber-400 bg-amber-50 text-slate-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={returnFee.applyCard}
+                      onChange={(event) =>
+                        updateReturnFee({ applyCard: event.target.checked })
+                      }
+                      disabled={!selectedId || isSaving}
+                      className="h-4 w-4 accent-amber-500"
+                    />
+                    <span className="font-medium">
+                      Cartão na entrega (maquininha)
+                    </span>
+                  </label>
+                  <label
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition ${
+                      returnFee.applyCash
+                        ? "border-amber-400 bg-amber-50 text-slate-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={returnFee.applyCash}
+                      onChange={(event) =>
+                        updateReturnFee({ applyCash: event.target.checked })
+                      }
+                      disabled={!selectedId || isSaving}
+                      className="h-4 w-4 accent-amber-500"
+                    />
+                    <span className="font-medium">
+                      Dinheiro na entrega (devolução do valor ao estabelecimento)
+                    </span>
+                  </label>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  Vale-refeição/alimentação também usa a maquininha e entra em
+                  “Cartão na entrega (maquininha)”. Pix na entrega, Pix Direto e
+                  pagamentos antecipados nunca recebem a taxa.
+                </p>
+              </fieldset>
+
+              <fieldset className="mt-4">
+                <legend className="mb-2 block text-sm font-medium text-slate-700">
+                  Aplicar quando a entrega for feita por
+                </legend>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition ${
+                      returnFee.ownDelivery
+                        ? "border-emerald-400 bg-emerald-50 text-slate-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={returnFee.ownDelivery}
+                      onChange={(event) =>
+                        updateReturnFee({ ownDelivery: event.target.checked })
+                      }
+                      disabled={!selectedId || isSaving}
+                      className="h-4 w-4 accent-emerald-500"
+                    />
+                    <span className="font-medium">Entregador próprio</span>
+                  </label>
+                  <label
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition ${
+                      returnFee.partnerDelivery
+                        ? "border-sky-400 bg-sky-50 text-slate-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={returnFee.partnerDelivery}
+                      onChange={(event) =>
+                        updateReturnFee({
+                          partnerDelivery: event.target.checked,
+                        })
+                      }
+                      disabled={!selectedId || isSaving}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                    <span className="font-medium">
+                      Sistema de entregas / parceiro externo
+                    </span>
+                  </label>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  Com o webhook de entregas ou o Open Delivery ativos, o pedido
+                  vai para o parceiro externo e vale o escopo “Sistema de
+                  entregas / parceiro externo”; sem integração ativa, vale o
+                  escopo “Entregador próprio”.
+                </p>
+              </fieldset>
+
+              {returnFeeColumnsPending && (
+                <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-700">
+                  As colunas da taxa de retorno ainda não existem no banco.
+                  Execute a migração{" "}
+                  <code>
+                    20261226000001_add_return_fee_to_payment_on_delivery.sql
+                  </code>{" "}
+                  no SQL Editor do Supabase para salvar esta configuração.
+                </p>
+              )}
             </SettingsCard>
           </>
         )}

@@ -73,6 +73,11 @@ export async function GET(request: Request) {
             : null,
         subtotal: Number(order.subtotal ?? order.total ?? 0) || 0,
         delivery_fee: Number(order.delivery_fee ?? 0) || 0,
+        /**
+         * Taxa de retorno no pagamento na entrega (migração 20261226000001):
+         * já somada em `total`. `0` em pedidos sem a taxa/antigos.
+         */
+        return_fee_amount: Number(order.return_fee_amount ?? 0) || 0,
         total: Number(order.total ?? 0) || 0,
         payment_method: order.payment_method ?? "—",
         /** Modalidade escolhida no checkout (`entrega` | `retirada`). */

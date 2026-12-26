@@ -7,6 +7,8 @@ import { normalizeDeliverySettings } from "@/lib/delivery";
 import { normalizeMealVouchers } from "@/lib/mealVouchers";
 import { normalizeCardBrands } from "@/lib/cardBrands";
 import { isPixKeyType, normalizePixKey } from "@/lib/pix/brcode";
+import { isReturnFeeConfigured, normalizeReturnFeeSettings } from "@/lib/returnFee";
+import { isPartnerDeliveryActive } from "@/lib/partnerDelivery";
 import type {
   Category,
   MenuAddon,
@@ -66,8 +68,15 @@ function toNumber(value: number | string | null | undefined): number {
 }
 
 /** Normaliza uma linha de `establishments` para `StorefrontInfo`. */
-function mapEstablishment(row: EstablishmentRow): StorefrontInfo {
+function mapEstablishment(
+  row: EstablishmentRow,
+  partnerDeliveryActive = false
+): StorefrontInfo {
   const delivery = normalizeDeliverySettings(row as unknown);
+  // Taxa de retorno no pagamento na entrega (migração 20261226000001): o
+  // checkout precisa da configuração + da rota logística (`partnerDeliveryActive`)
+  // para exibir a taxa discriminada com a MESMA conta de `POST /api/orders`.
+  const returnFee = normalizeReturnFeeSettings(row as unknown);
   // Pix Direto: a chave só é publicada se o tipo for conhecido e a chave passar
   // na validação (CPF/CNPJ com dígitos corretos, e-mail, telefone com DDD...).
   const pixKeyType = isPixKeyType(row.pix_key_type) ? row.pix_key_type : null;
@@ -142,6 +151,19 @@ function mapEstablishment(row: EstablishmentRow): StorefrontInfo {
      */
     accepted_credit_brands: normalizeCardBrands(row.accepted_credit_brands),
     accepted_debit_brands: normalizeCardBrands(row.accepted_debit_brands),
+    /**
+     * Taxa de retorno no pagamento na entrega (migração 20261226000001).
+     * `return_fee_enabled` só sai `true` quando a taxa é realmente cobrável
+     * (interruptor ligado, valor > 0, uma forma e um escopo marcados) —
+     * bases legadas devolvem `false`/valores neutros.
+     */
+    return_fee_enabled: isReturnFeeConfigured(returnFee),
+    return_fee_amount: returnFee.amount,
+    return_fee_apply_card: returnFee.applyCard,
+    return_fee_apply_cash: returnFee.applyCash,
+    return_fee_own_delivery: returnFee.ownDelivery,
+    return_fee_partner_delivery: returnFee.partnerDelivery,
+    partner_delivery_active: partnerDeliveryActive,
     delivery_type: delivery.delivery_type,
     distance_base_km: delivery.distance_base_km,
     distance_base_fee: delivery.distance_base_fee,
@@ -239,7 +261,18 @@ export async function GET(request: Request) {
   }
 
   const establishmentId = String(establishmentRow.id);
-  const establishment = mapEstablishment(establishmentRow);
+  // Rota logística da entrega: webhook de pedidos pronto ou Open Delivery ativo
+  // → o pedido vai para o sistema de entregas/parceiro externo (escopo
+  // `return_fee_partner_delivery`); caso contrário, entregador próprio.
+  const partnerDeliveryActive = await isPartnerDeliveryActive(
+    adminClient,
+    establishmentId,
+    establishmentRow as unknown
+  );
+  const establishment = mapEstablishment(
+    establishmentRow,
+    partnerDeliveryActive
+  );
 
   // 2) Categorias + adicionais + grupos de opcionais (ativos) da loja.
   const [categoriesRes, addonsRes, addonGroupsRes] = await Promise.all([

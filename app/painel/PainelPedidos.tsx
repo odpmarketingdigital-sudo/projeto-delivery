@@ -108,6 +108,13 @@ function toPanelOrder(raw: unknown): PanelOrder | null {
     meal_voucher: typeof r.meal_voucher === "string" ? r.meal_voucher : null,
     card_type: typeof r.card_type === "string" ? r.card_type : null,
     card_brand: typeof r.card_brand === "string" ? r.card_brand : null,
+    // Taxa de retorno no pagamento na entrega (migração 20261226000001):
+    // pedidos antigos não têm as colunas → 0/false/null.
+    return_fee_amount: num(r.return_fee_amount),
+    requires_pos_terminal: r.requires_pos_terminal === true,
+    requires_cash_return: r.requires_cash_return === true,
+    cash_return_reason:
+      typeof r.cash_return_reason === "string" ? r.cash_return_reason : null,
     change_for: typeof r.change_for === "number" ? r.change_for : null,
     notes: typeof r.notes === "string" ? r.notes : null,
     delivery_type:

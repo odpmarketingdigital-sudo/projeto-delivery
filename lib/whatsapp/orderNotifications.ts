@@ -88,6 +88,17 @@ export interface OrderNotificationOrder {
   card_type?: string | null;
   /** Bandeira do cartão escolhida na entrega (migração 20261116000001). */
   card_brand?: string | null;
+  /**
+   * Taxa de retorno no pagamento na entrega (migração 20261226000001) — valor
+   * já somado em `total`. `0`/ausente = pedido sem a taxa.
+   */
+  return_fee_amount?: number | string | null;
+  /** O entregador precisa levar e devolver a maquininha. */
+  requires_pos_terminal?: boolean | null;
+  /** O entregador recebe dinheiro e precisa devolvê-lo à loja. */
+  requires_cash_return?: boolean | null;
+  /** Motivo do retorno em dinheiro (`return_fee` | `payment_on_delivery`). */
+  cash_return_reason?: string | null;
   change_for?: number | string | null;
   notes?: string | null;
   cancellation_reason?: string | null;
@@ -366,6 +377,12 @@ export function buildStoreNewOrderMessage({
     cardType: readText(order.card_type),
     cardBrand: readText(order.card_brand),
     changeFor: toNumber(order.change_for),
+    // Taxa de retorno no pagamento na entrega (migração 20261226000001): a
+    // mensagem da loja discrimina a taxa e diz o que precisa voltar.
+    returnFee: toNumber(order.return_fee_amount) ?? 0,
+    requiresPosTerminal: order.requires_pos_terminal === true,
+    requiresCashReturn: order.requires_cash_return === true,
+    cashReturnReason: readText(order.cash_return_reason),
     notes: readText(order.notes),
     estimatedDeliveryTime: readText(order.estimated_delivery_time),
   });
