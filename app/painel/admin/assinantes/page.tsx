@@ -10,6 +10,7 @@ import {
 import Link from "next/link";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useAuth } from "@/context/AuthContext";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   MANUAL_PLAN_OPTIONS,
   TRIAL_EXTENSION_DAYS,
@@ -137,6 +138,28 @@ function whatsappHref(row: SubscriberRow): string | null {
   return `https://wa.me/${digits.startsWith("55") ? digits : `55${digits}`}`;
 }
 
+/**
+ * Telefone legível na coluna "WhatsApp": `(11) 95441-0018`.
+ *
+ * O número é salvo só com dígitos (`lib/registration.ts`), às vezes com o DDI
+ * 55 na frente — nesse caso ele é removido antes de formatar. Valores fora dos
+ * tamanhos esperados (10/11 dígitos) aparecem como cadastrados.
+ */
+function formatPhoneLabel(phone: string): string {
+  let digits = phone.replace(/\D/g, "");
+  // 13 dígitos = DDI 55 + DDD + 9 dígitos (celular). Remove o DDI.
+  if (digits.length > 11 && digits.startsWith("55")) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return phone;
+}
+
 /** Rótulo/data exibido na coluna "Vencimento / Fim do Trial". */
 function expiryInfo(row: SubscriberRow): { label: string; date: string | null } {
   const date = formatDate(row.trial_ends_at);
@@ -171,6 +194,11 @@ function expiryInfo(row: SubscriberRow): { label: string; date: string | null } 
  * O ícone de lixeira remove a loja definitivamente (pedidos, cardápio,
  * clientes, cupons etc.) via `DELETE /api/admin/delete-establishment`, sempre
  * depois de digitar o nome exato do estabelecimento.
+ *
+ * Cada linha mostra o `establishment_id` completo abaixo do e-mail (com botão
+ * de cópia): é o identificador que o suporte usa para localizar a loja no
+ * banco. Todas as ações continuam sendo as mesmas — a tela só organiza melhor
+ * as colunas (telefone formatado, badges e botões em linha única).
  *
  * Busca, filtro de status e paginação são resolvidos na API (server-side).
  */
@@ -212,6 +240,18 @@ export default function AdminAssinantesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  /** ID da loja recém-copiado (feedback "Copiado!" no botão da linha). */
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  // Cancela o timer do aviso "Copiado!" ao desmontar a tela.
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   /** Consulta paginada na API (search/filtro/ordem resolvidos no servidor). */
   const fetchSubscribers = useCallback(
@@ -431,6 +471,24 @@ export default function AdminAssinantesPage() {
 
   const hasFilters = search.length > 0 || statusFilter !== "todos";
 
+  /**
+   * Copia o `establishment_id` completo da linha — é o identificador que o
+   * suporte usa para consultar a loja no banco. O feedback "Copiado!" fica no
+   * próprio botão por 2s.
+   */
+  const handleCopyId = useCallback(async (id: string) => {
+    try {
+      await copyTextToClipboard(id);
+      setCopiedId(id);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      // Navegadores sem Clipboard API (ex.: contexto não seguro).
+    }
+  }, []);
+
   return (
     <div className="flex flex-1 flex-col text-slate-900">
       <AdminHeader establishmentId={null} isSuperAdmin={isSuperAdmin} />
@@ -634,27 +692,42 @@ export default function AdminAssinantesPage() {
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] text-left text-sm">
+                <table className="w-full min-w-[1000px] text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
-                      <th scope="col" className="px-4 py-3 font-semibold">
+                      <th
+                        scope="col"
+                        className="whitespace-nowrap px-4 py-3 font-semibold"
+                      >
                         Loja
                       </th>
-                      <th scope="col" className="px-4 py-3 font-semibold">
+                      <th
+                        scope="col"
+                        className="whitespace-nowrap px-4 py-3 font-semibold"
+                      >
                         Responsável
                       </th>
-                      <th scope="col" className="px-4 py-3 font-semibold">
+                      <th
+                        scope="col"
+                        className="whitespace-nowrap px-4 py-3 font-semibold"
+                      >
                         WhatsApp
                       </th>
-                      <th scope="col" className="px-4 py-3 font-semibold">
+                      <th
+                        scope="col"
+                        className="whitespace-nowrap px-4 py-3 font-semibold"
+                      >
                         Status
                       </th>
-                      <th scope="col" className="px-4 py-3 font-semibold">
+                      <th
+                        scope="col"
+                        className="whitespace-nowrap px-4 py-3 font-semibold"
+                      >
                         Vencimento / Trial
                       </th>
                       <th
                         scope="col"
-                        className="px-4 py-3 text-right font-semibold"
+                        className="whitespace-nowrap px-4 py-3 text-right font-semibold"
                       >
                         Ações
                       </th>
@@ -669,6 +742,9 @@ export default function AdminAssinantesPage() {
                       const remaining = daysUntil(row.trial_ends_at);
                       const wa = whatsappHref(row);
                       const phoneLabel = row.whatsapp || row.phone;
+                      const phoneText = phoneLabel
+                        ? formatPhoneLabel(phoneLabel)
+                        : null;
                       const isPending = (action: RowAction) =>
                         pendingKey === `${row.id}:${action}`;
                       const isRowPending =
@@ -678,35 +754,58 @@ export default function AdminAssinantesPage() {
                       return (
                         <tr
                           key={row.id}
-                          className="align-top transition hover:bg-slate-50"
+                          className="align-middle transition hover:bg-slate-50"
                         >
-                          <td className="px-4 py-4">
+                          <td className="px-4 py-3">
                             <p className="font-semibold text-slate-900">
                               {row.name || "—"}
                             </p>
                             <p className="mt-0.5 text-xs text-slate-500">
                               {row.email || "sem e-mail"}
                             </p>
+                            {/* ID completo (`establishment_id`): é o que o
+                                suporte usa para localizar a loja no banco. O
+                                botão copia o UUID inteiro. */}
+                            <div className="mt-1 flex items-start gap-1.5">
+                              <code
+                                title={row.id}
+                                className="font-mono text-[11px] leading-4 text-slate-400 break-all"
+                              >
+                                {row.id}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyId(row.id)}
+                                title="Copiar o ID completo da loja"
+                                aria-label={`Copiar o ID da loja ${
+                                  row.name || row.id
+                                }`}
+                                className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+                              >
+                                {copiedId === row.id ? "Copiado!" : "Copiar"}
+                              </button>
+                            </div>
                           </td>
 
-                          <td className="px-4 py-4 text-slate-700">
+                          <td className="px-4 py-3 text-slate-700">
                             {row.owner_name || "—"}
                           </td>
 
-                          <td className="px-4 py-4">
-                            {phoneLabel ? (
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                            {phoneText ? (
                               wa ? (
                                 <a
                                   href={wa}
                                   target="_blank"
                                   rel="noopener noreferrer"
+                                  title="Abrir conversa no WhatsApp"
                                   className="font-medium text-emerald-700 transition hover:text-emerald-700"
                                 >
-                                  {phoneLabel}
+                                  {phoneText}
                                 </a>
                               ) : (
                                 <span className="text-slate-700">
-                                  {phoneLabel}
+                                  {phoneText}
                                 </span>
                               )
                             ) : (
@@ -714,11 +813,11 @@ export default function AdminAssinantesPage() {
                             )}
                           </td>
 
-                          <td className="px-4 py-4">
+                          <td className="whitespace-nowrap px-4 py-3">
                             {badge ? (
                               <>
                                 <span
-                                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${badge.className}`}
+                                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase leading-none tracking-wide ${badge.className}`}
                                 >
                                   <span
                                     aria-hidden="true"
@@ -726,7 +825,7 @@ export default function AdminAssinantesPage() {
                                   />
                                   {badge.label}
                                 </span>
-                                <p className="mt-1.5 text-xs text-slate-500">
+                                <p className="mt-1.5 whitespace-nowrap text-xs text-slate-500">
                                   {status === "trialing" &&
                                   remaining !== null &&
                                   remaining >= 0
@@ -743,23 +842,23 @@ export default function AdminAssinantesPage() {
                                 </p>
                               </>
                             ) : (
-                              <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                              <span className="inline-flex items-center whitespace-nowrap rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-[11px] font-bold uppercase leading-none tracking-wide text-slate-600">
                                 Sem assinatura
                               </span>
                             )}
                           </td>
 
-                          <td className="px-4 py-4">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                               {expiry.label}
                             </p>
-                            <p className="mt-0.5 font-semibold text-slate-800">
+                            <p className="mt-0.5 font-semibold tabular-nums text-slate-800">
                               {expiry.date ?? "—"}
                             </p>
                           </td>
 
-                          <td className="px-4 py-4">
-                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <td className="whitespace-nowrap px-4 py-3">
+                            <div className="flex flex-nowrap items-center justify-end gap-1.5">
                               {/* Ativar plano: abre as durações (30 dias, 6 meses
                                   e 1 ano). Em loja bloqueada vira "Desbloquear". */}
                               <button
@@ -774,7 +873,7 @@ export default function AdminAssinantesPage() {
                                     ? "Escolha por quanto tempo liberar o acesso da loja"
                                     : "Ativar o plano por 30 dias, 6 meses ou 1 ano"
                                 }
-                                className="rounded-lg bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                className="whitespace-nowrap rounded-lg bg-emerald-100 px-2 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {blocked ? "Desbloquear" : "Ativar plano"}
                               </button>
@@ -786,7 +885,7 @@ export default function AdminAssinantesPage() {
                                 }
                                 disabled={isRowPending}
                                 title={`Prorrogar o período de testes por ${TRIAL_EXTENSION_DAYS} dias`}
-                                className="rounded-lg bg-sky-100 px-2.5 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                className="whitespace-nowrap rounded-lg bg-sky-100 px-2 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-200 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {isPending("extend_trial")
                                   ? "Prorrogando..."
@@ -801,7 +900,7 @@ export default function AdminAssinantesPage() {
                                   onClick={() => setBlockTarget(row)}
                                   disabled={isRowPending}
                                   title="Bloquear o acesso da loja imediatamente"
-                                  className="rounded-lg bg-red-100 px-2.5 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                  className="whitespace-nowrap rounded-lg bg-red-100 px-2 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-200 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   Bloquear
                                 </button>
@@ -818,7 +917,7 @@ export default function AdminAssinantesPage() {
                                   row.name || "estabelecimento"
                                 } definitivamente`}
                                 title="Excluir estabelecimento (remoção definitiva)"
-                                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                                className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
                               >
                                 <TrashIcon />
                               </button>

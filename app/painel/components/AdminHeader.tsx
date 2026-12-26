@@ -1,8 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { createClient } from "@/lib/supabase/client";
 import { SidebarMenuButton } from "./PanelShell";
 import { TrialNoticeButton } from "./TrialNotice";
@@ -14,6 +22,11 @@ import { TrialNoticeButton } from "./TrialNotice";
  * apenas o atalho mobile do menu, a identificação do painel, o contexto
  * (papel/loja), o atalho do aviso de teste/assinatura (<TrialNoticeButton>,
  * discreto) e o botão "Ver Meu Cardápio".
+ *
+ * O selo do painel do estabelecimento mostra o `establishment_id` abreviado
+ * (`Loja: 1a2b3c4d…`) com o UUID completo no `title` — um clique copia o ID
+ * inteiro (útil para o suporte localizar a loja no banco) e o selo troca para
+ * "Copiado!" por 2s.
  *
  * O slug da vitrine pública é consultado via RLS porque o componente só recebe
  * o `establishment_id` (o admin lê a própria loja; o super admin, qualquer
@@ -78,12 +91,51 @@ export function AdminHeader({
    */
   const publicHref = publicSlug ? `/${publicSlug}` : "/";
 
-  /** Selo de contexto: papel da plataforma ou loja selecionada. */
-  const scopeLabel = isSuperAdmin
-    ? "Super Admin"
-    : establishmentId
-      ? `Loja: ${establishmentId.slice(0, 8)}…`
-      : "Todas lojas";
+  /** ID da loja recém-copiado (feedback "Copiado!" no selo por 2s). */
+  const [scopeCopied, setScopeCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  // Cancela o timer do aviso "Copiado!" ao desmontar o cabeçalho.
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  /** Copia o `establishment_id` completo (o selo só mostra os 8 primeiros). */
+  const handleCopyScopeId = useCallback(async () => {
+    if (!establishmentId) return;
+
+    try {
+      await copyTextToClipboard(establishmentId);
+      setScopeCopied(true);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(
+        () => setScopeCopied(false),
+        2000
+      );
+    } catch {
+      // Navegadores sem Clipboard API (ex.: contexto não seguro).
+    }
+  }, [establishmentId]);
+
+  /**
+   * Selo de contexto quando não há um ID de loja para copiar: papel da
+   * plataforma ou "Todas lojas" (super admin sem loja selecionada).
+   */
+  const scopeLabel = isSuperAdmin ? "Super Admin" : "Todas lojas";
+
+  /** Aparência comum do selo (clicável ou não). */
+  const scopeBadgeClass =
+    "hidden items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 sm:inline-flex";
+
+  const scopeDotClass = `h-2 w-2 rounded-full ${
+    isSuperAdmin ? "bg-red-500" : "bg-amber-400"
+  }`;
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
@@ -130,15 +182,39 @@ export function AdminHeader({
               que empurrava o conteúdo no celular). */}
           <TrialNoticeButton />
 
-          <span className="hidden items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 sm:inline-flex">
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full ${
-                isSuperAdmin ? "bg-red-500" : "bg-amber-400"
-              }`}
-            />
-            {scopeLabel}
-          </span>
+          {/* Selo de contexto. No painel da loja ele é um botão: um clique
+              copia o `establishment_id` inteiro (o texto mostra só o prefixo)
+              e o próprio selo troca para "Copiado!" por 2s. */}
+          {!isSuperAdmin && establishmentId ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyScopeId()}
+              title={`ID completo da loja: ${establishmentId} — clique para copiar`}
+              aria-label={
+                scopeCopied
+                  ? "ID da loja copiado"
+                  : "Copiar o ID completo da loja para a área de transferência"
+              }
+              className={`${scopeBadgeClass} cursor-pointer transition hover:border-amber-300 hover:bg-amber-50 hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60`}
+            >
+              <span aria-hidden="true" className={scopeDotClass} />
+              {scopeCopied ? (
+                "Copiado!"
+              ) : (
+                <span>
+                  Loja:{" "}
+                  <span className="font-mono">
+                    {establishmentId.slice(0, 8)}…
+                  </span>
+                </span>
+              )}
+            </button>
+          ) : (
+            <span className={scopeBadgeClass}>
+              <span aria-hidden="true" className={scopeDotClass} />
+              {scopeLabel}
+            </span>
+          )}
 
           {establishmentId && (
             <a

@@ -93,6 +93,14 @@ A lixeira da linha exclui a loja definitivamente via
 integrações). O botão só habilita depois de digitar o **nome exato** do
 estabelecimento.
 
+Para o suporte, cada linha mostra o `establishment_id` completo abaixo do
+e-mail da loja, com botão **Copiar** (feedback "Copiado!" por 2s). O mesmo ID
+completo pode ser copiado pelo selo `Loja: …` do cabeçalho do painel
+(`app/painel/components/AdminHeader.tsx`): o `title` traz o UUID inteiro e um
+clique copia — a cópia usa `copyTextToClipboard`
+([`lib/clipboard.ts`](lib/clipboard.ts)), com fallback para navegadores sem a
+Clipboard API.
+
 Passo a passo de configuração do webhook (Sandbox e Produção):
 [`docs/asaas-webhook.md`](docs/asaas-webhook.md).
 
