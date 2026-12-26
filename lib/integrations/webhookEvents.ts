@@ -24,6 +24,13 @@ export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 /** Evento usado apenas no disparo de teste (`POST /api/integrations/webhooks/test`). */
 export const WEBHOOK_TEST_EVENT = "order.test" as const;
 
+/**
+ * Registro local da desconexão manual da integração
+ * (`DELETE /api/integrations/webhooks`): fica no histórico de entregas para
+ * auditoria, mas nunca é enviado ao parceiro.
+ */
+export const WEBHOOK_DISCONNECT_EVENT = "integration.disconnected" as const;
+
 /** Eventos habilitados quando a loja ainda não escolheu nenhum. */
 export const DEFAULT_WEBHOOK_EVENTS: WebhookEvent[] = [...WEBHOOK_EVENTS];
 

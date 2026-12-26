@@ -18,6 +18,7 @@ import type { createAdminClient } from "@/lib/supabase/server";
 import {
   OPEN_DELIVERY_DEFAULT_ENVIRONMENT,
   OPEN_DELIVERY_DEFAULT_PROTOCOL_VERSION,
+  OPEN_DELIVERY_OUTBOUND_DISCONNECTED,
   OPEN_DELIVERY_PROTOCOL_VERSION_META,
   normalizeOpenDeliveryBaseUrl,
   normalizeOpenDeliveryEnvironment,
@@ -340,6 +341,137 @@ export async function saveOpenDeliveryConfig(
     webhook_secret: webhookSecret,
     last_sync_at: current.lastSyncAt,
     updated_at: updatedAt,
+  };
+
+  return { ok: true, config: openDeliveryConfigFromRow(establishmentId, row) };
+}
+
+/** Resultado da desconexão da integração. */
+export type OpenDeliveryConfigDisconnect =
+  | { ok: true; config: OpenDeliveryConfig }
+  | { ok: false; status: number; error: string; migrationRequired?: boolean };
+
+/** Registro local da desconexão em `open_delivery_events`. */
+async function recordDisconnectEvent(
+  admin: AdminClient,
+  input: {
+    establishmentId: string;
+    protocolVersion: string;
+    previousBaseUrl: string | null;
+    previousMerchantId: string | null;
+    disconnectedAt: string;
+  }
+): Promise<void> {
+  const { error } = await admin.from(OPEN_DELIVERY_EVENTS_TABLE).insert({
+    establishment_id: input.establishmentId,
+    order_id: null,
+    external_event_id: null,
+    external_order_id: null,
+    direction: "outbound",
+    event_type: OPEN_DELIVERY_OUTBOUND_DISCONNECTED,
+    protocol_version: input.protocolVersion,
+    payload: {
+      reason: "manual_disconnect",
+      disconnected_at: input.disconnectedAt,
+      previous_base_url: input.previousBaseUrl,
+      previous_merchant_id: input.previousMerchantId,
+    },
+    status: "processed",
+    error_message: null,
+  });
+
+  if (error && !isMissingOpenDeliverySchemaError(error)) {
+    console.error("[open-delivery] falha ao registrar desconexão", error.message);
+  }
+}
+
+/**
+ * Desconecta a integração Open Delivery da loja.
+ *
+ * Limpa apenas o vínculo: `enabled = false`, `base_url`, `client_id`,
+ * `client_secret`, `merchant_id` e `webhook_secret` viram `NULL` (as credenciais
+ * e o segredo de retorno antigos deixam de valer imediatamente). `protocol_version`,
+ * `environment`, `last_sync_at`, o histórico de `open_delivery_events` e os
+ * pedidos da loja continuam intactos — a desconexão fica registrada no histórico
+ * como `INTEGRATION_DISCONNECTED`.
+ */
+export async function disconnectOpenDeliveryConfig(
+  admin: AdminClient,
+  establishmentId: string
+): Promise<OpenDeliveryConfigDisconnect> {
+  const loaded = await loadOpenDeliveryConfig(admin, establishmentId);
+
+  if (loaded.status === "migration_required") {
+    return {
+      ok: false,
+      status: 400,
+      error: `As tabelas da integração ainda não existem no banco. ${OPEN_DELIVERY_MIGRATION_HINT}`,
+      migrationRequired: true,
+    };
+  }
+  if (loaded.status === "error") {
+    return { ok: false, status: 500, error: loaded.error };
+  }
+  if (loaded.status === "missing") {
+    // Loja nunca configurou (ou já desconectou): nada a limpar nem a registrar.
+    return { ok: true, config: emptyOpenDeliveryConfig(establishmentId) };
+  }
+
+  const current = loaded.config;
+  const disconnectedAt = new Date().toISOString();
+
+  const { data, error } = await admin
+    .from(OPEN_DELIVERY_CONFIGS_TABLE)
+    .update({
+      enabled: false,
+      base_url: null,
+      client_id: null,
+      client_secret: null,
+      merchant_id: null,
+      webhook_secret: null,
+      updated_at: disconnectedAt,
+    })
+    .eq("establishment_id", establishmentId)
+    .select(CONFIG_COLUMNS)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingOpenDeliverySchemaError(error)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `As tabelas da integração ainda não existem no banco. ${OPEN_DELIVERY_MIGRATION_HINT}`,
+        migrationRequired: true,
+      };
+    }
+    console.error("[open-delivery] falha ao desconectar", error.message);
+    return {
+      ok: false,
+      status: 500,
+      error: "Não foi possível desconectar a integração Open Delivery.",
+    };
+  }
+
+  await recordDisconnectEvent(admin, {
+    establishmentId,
+    protocolVersion: current.protocolVersion,
+    previousBaseUrl: current.baseUrl || null,
+    previousMerchantId: current.merchantId || null,
+    disconnectedAt,
+  });
+
+  const row = (data as Record<string, unknown> | null) ?? {
+    establishment_id: establishmentId,
+    enabled: false,
+    protocol_version: current.protocolVersion,
+    environment: current.environment,
+    base_url: null,
+    client_id: null,
+    client_secret: null,
+    merchant_id: null,
+    webhook_secret: null,
+    last_sync_at: current.lastSyncAt,
+    updated_at: disconnectedAt,
   };
 
   return { ok: true, config: openDeliveryConfigFromRow(establishmentId, row) };

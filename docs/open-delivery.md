@@ -143,6 +143,7 @@ O arquivo da migration também cria índices de consulta, o trigger de
 | `GET` | `/api/open-delivery/config?establishment_id=…` | sessão + dono/super admin | Configuração atual (`configured: false` quando a loja nunca salvou). |
 | `PUT` | `/api/open-delivery/config` | sessão + dono/super admin | Salva credenciais, versão, ambiente e liga/desliga. |
 | `POST` | `/api/open-delivery/config` | sessão + dono/super admin | **Testar conexão** (força `access_token` novo no PDV). |
+| `DELETE` | `/api/open-delivery/config?establishment_id=…` | sessão + dono/super admin | **Desconectar integração** (idempotente): `enabled = false`, apaga `base_url`, `client_id`, `client_secret`, `merchant_id` e `webhook_secret`; mantém `protocol_version`, `environment`, `last_sync_at`, o histórico e os pedidos. |
 | `POST` | `/api/open-delivery/dispatch` | sessão + dono/super admin | Reenvia um pedido específico ao PDV. |
 | `GET` | `/api/open-delivery/events?establishment_id=…&limit=10` | sessão | Últimos eventos (tabela do card). |
 | `POST` | `/api/open-delivery/events?establishment_id=<uuid>` | **segredo da loja** | Webhook do PDV (status). |
@@ -341,8 +342,16 @@ O card **Open Delivery** deixou de ser “Em breve”. Ao abrir
   **Merchant ID**;
 - **URL de retorno** e **segredo de retorno** (com botão copiar) para cadastrar
   no PDV;
-- botões **Salvar configuração**, **Testar conexão** e **Atualizar eventos**;
+- botões **Salvar configuração**, **Testar conexão**, **Desconectar integração**
+  e **Atualizar eventos**;
 - tabela com os **últimos eventos** (enviados e recebidos) com status e detalhe.
+
+**Desconectar integração** só aparece quando já existe credencial salva
+(`ready`) ou o envio está ligado. Pede confirmação em um modal
+(`DisconnectIntegrationModal`), chama `DELETE /api/open-delivery/config` e limpa
+o formulário na hora; o histórico ganha a linha *Integração desconectada*
+(`INTEGRATION_DISCONNECTED`, status “Registro”) e o card volta ao badge
+**Disponível**. Pedidos já criados e o histórico de eventos não são afetados.
 
 Sem a migration aplicada, o card mostra um aviso com o nome do arquivo SQL em vez
 de quebrar.

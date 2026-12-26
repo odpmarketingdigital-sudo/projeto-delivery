@@ -7,6 +7,8 @@
  *  - `GET/PUT /api/open-delivery/config` → credenciais, versão, ambiente e
  *    segredo de retorno;
  *  - `POST /api/open-delivery/config` → **Testar conexão** (OAuth2 no PDV);
+ *  - `DELETE /api/open-delivery/config` → **Desconectar integração** (apaga URL,
+ *    credenciais e segredo de retorno, sem tocar no histórico);
  *  - `GET /api/open-delivery/events` → últimos eventos trocados com o PDV.
  *
  * Toda a regra de negócio (validação de URL, OAuth2, assinatura do webhook,
@@ -15,9 +17,11 @@
  */
 
 import { useCallback, useEffect, useSyncExternalStore, useState } from "react";
+import { DisconnectIntegrationModal } from "./DisconnectIntegrationModal";
 import {
   OPEN_DELIVERY_ENVIRONMENT_META,
   OPEN_DELIVERY_EVENT_META,
+  OPEN_DELIVERY_OUTBOUND_DISCONNECTED,
   OPEN_DELIVERY_PROTOCOL_VERSION_META,
   OPEN_DELIVERY_PROTOCOL_VERSIONS,
   normalizeOpenDeliveryInboundEventType,
@@ -67,6 +71,10 @@ const PRIMARY_BUTTON_CLASS =
 const SECONDARY_BUTTON_CLASS =
   "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-60";
 
+/** Ação destrutiva (desconectar integração) — vermelho contornado. */
+const DANGER_BUTTON_CLASS =
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-400/40 disabled:cursor-not-allowed disabled:opacity-60";
+
 /** Lê o JSON da resposta sem lançar (corpo vazio/erro continua tratável). */
 async function readJson(response: Response): Promise<Record<string, unknown>> {
   try {
@@ -97,12 +105,56 @@ function formatDateTime(value: string | null): string {
 function eventLabel(eventType: string): string {
   if (eventType === "ORDER_CREATED") return "Pedido enviado";
   if (eventType === "CONNECTION_TEST") return "Teste de conexão";
+  if (eventType === OPEN_DELIVERY_OUTBOUND_DISCONNECTED) {
+    return "Integração desconectada";
+  }
   const inbound = normalizeOpenDeliveryInboundEventType(eventType);
   return inbound ? OPEN_DELIVERY_EVENT_META[inbound].label : eventType;
 }
 
+/** Status da integração exibido no topo do card. */
+function connectionStatusMeta(input: {
+  loading: boolean;
+  enabled: boolean;
+  ready: boolean;
+}): { label: string; className: string } {
+  if (input.loading) {
+    return {
+      label: "Carregando…",
+      className: "border-slate-200 bg-slate-100 text-slate-600",
+    };
+  }
+  if (input.enabled) {
+    return {
+      label: "Ativa",
+      className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    };
+  }
+  if (input.ready) {
+    return {
+      label: "Desligada",
+      className: "border-slate-200 bg-slate-100 text-slate-600",
+    };
+  }
+  // Sem credenciais salvas: nada conectado (estado após desconectar).
+  return {
+    label: "Disponível",
+    className: "border-slate-200 bg-slate-100 text-slate-500",
+  };
+}
+
 /** Classes do badge de status do evento. */
-function eventStatusMeta(status: string): { label: string; className: string } {
+function eventStatusMeta(
+  status: string,
+  eventType: string
+): { label: string; className: string } {
+  // A desconexão é só um registro de auditoria: nada foi enviado ao PDV.
+  if (eventType === OPEN_DELIVERY_OUTBOUND_DISCONNECTED) {
+    return {
+      label: "Registro",
+      className: "border-slate-200 bg-slate-100 text-slate-600",
+    };
+  }
   if (status === "processed") {
     return {
       label: "Processado",
@@ -113,6 +165,20 @@ function eventStatusMeta(status: string): { label: string; className: string } {
     label: "Falhou",
     className: "border-red-200 bg-red-50 text-red-700",
   };
+}
+
+/** Direção exibida no histórico (“Registro” para eventos internos). */
+function directionLabel(eventType: string, direction: string): string {
+  if (eventType === OPEN_DELIVERY_OUTBOUND_DISCONNECTED) return "Registro";
+  return direction === "outbound" ? "Enviado" : "Recebido";
+}
+
+/** Detalhe curto da linha do histórico (erro do PDV ou marca do evento local). */
+function eventDetail(event: OpenDeliveryEventRow): string {
+  if (event.event_type === OPEN_DELIVERY_OUTBOUND_DISCONNECTED) {
+    return "Desconectado pelo painel";
+  }
+  return event.error_message ?? "—";
 }
 
 /** URL da rota com o estabelecimento na query (quando conhecido). */
@@ -180,6 +246,7 @@ export default function OpenDeliveryCard({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [showClientSecret, setShowClientSecret] = useState(false);
   const [secretCopied, setSecretCopied] = useState(false);
   const [urlCopied, setUrlCopied] = useState(false);
@@ -377,14 +444,57 @@ export default function OpenDeliveryCard({
     }
   }
 
+  /**
+   * Desconecta a integração Open Delivery: desliga o envio automático, apaga a
+   * URL do PDV, as credenciais OAuth2 e o segredo de retorno. O histórico de
+   * eventos e os pedidos da loja continuam intactos.
+   *
+   * Lança `Error` em caso de falha — o modal de confirmação exibe a mensagem e
+   * continua aberto para o lojista tentar de novo.
+   */
+  async function handleDisconnect() {
+    if (!establishmentId) {
+      throw new Error("Selecione um estabelecimento para desconectar.");
+    }
+
+    const response = await fetch(endpoint("/config", establishmentId), {
+      method: "DELETE",
+    });
+    const data = await readJson(response);
+    if (!response.ok) {
+      const message =
+        typeof data.error === "string"
+          ? data.error
+          : "Não foi possível desconectar a integração.";
+      throw new Error(message);
+    }
+
+    const parsed = parseConfig(data.config);
+    setConfig(parsed ?? EMPTY_CONFIG);
+    setShowClientSecret(false);
+    setSecretCopied(false);
+    setMigrationWarning(null);
+    setDisconnectOpen(false);
+    setFeedback({
+      type: "success",
+      message:
+        "Integração desconectada. As credenciais OAuth2 e o segredo de retorno anteriores foram apagados e nenhum pedido será enviado ao PDV.",
+    });
+    // O histórico ganha a linha “Integração desconectada”; uma falha aqui não
+    // desfaz a desconexão já gravada no servidor.
+    await loadEvents().catch(() => undefined);
+  }
+
   const webhookUrl =
     establishmentId && origin
       ? `${origin}/api/open-delivery/events?establishment_id=${establishmentId}`
       : "";
 
-  const statusTone = config.enabled
-    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-    : "border-slate-200 bg-slate-100 text-slate-600";
+  const statusMeta = connectionStatusMeta({
+    loading,
+    enabled: config.enabled,
+    ready: config.ready,
+  });
 
   return (
     <section
@@ -406,9 +516,9 @@ export default function OpenDeliveryCard({
           </p>
         </div>
         <span
-          className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold ${statusTone}`}
+          className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold ${statusMeta.className}`}
         >
-          {config.enabled ? "Ativa" : "Desligada"}
+          {statusMeta.label}
         </span>
       </div>
 
@@ -682,6 +792,16 @@ export default function OpenDeliveryCard({
             >
               {testing ? "Testando…" : "Testar conexão"}
             </button>
+            {(config.ready || config.enabled) && (
+              <button
+                type="button"
+                onClick={() => setDisconnectOpen(true)}
+                disabled={saving || testing}
+                className={DANGER_BUTTON_CLASS}
+              >
+                Desconectar integração
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -724,7 +844,7 @@ export default function OpenDeliveryCard({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {events.map((event) => {
-                      const tone = eventStatusMeta(event.status);
+                      const tone = eventStatusMeta(event.status, event.event_type);
                       return (
                         <tr key={event.id} className="align-top">
                           <td className="whitespace-nowrap px-2 py-2 text-slate-600">
@@ -739,9 +859,7 @@ export default function OpenDeliveryCard({
                             )}
                           </td>
                           <td className="px-2 py-2 text-slate-600">
-                            {event.direction === "outbound"
-                              ? "Enviado"
-                              : "Recebido"}
+                            {directionLabel(event.event_type, event.direction)}
                           </td>
                           <td className="px-2 py-2">
                             <span
@@ -751,7 +869,7 @@ export default function OpenDeliveryCard({
                             </span>
                           </td>
                           <td className="max-w-sm px-2 py-2 text-xs text-slate-500">
-                            {event.error_message ?? "—"}
+                            {eventDetail(event)}
                           </td>
                         </tr>
                       );
@@ -762,6 +880,14 @@ export default function OpenDeliveryCard({
             )}
           </div>
         </>
+      )}
+
+      {disconnectOpen && (
+        <DisconnectIntegrationModal
+          integrationName="Open Delivery"
+          onCancel={() => setDisconnectOpen(false)}
+          onConfirm={handleDisconnect}
+        />
       )}
     </section>
   );

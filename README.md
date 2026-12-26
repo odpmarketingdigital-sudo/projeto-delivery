@@ -868,10 +868,14 @@ do parceiro logístico.
   aparece em **Últimas entregas**, com botão de **Reenviar**; o painel também
   oferece **Enviar teste** (`order.test`, `test: true`).
 - Rotas autenticadas (dono da loja ou super admin):
-  `GET/PUT /api/integrations/webhooks`,
+  `GET/PUT/DELETE /api/integrations/webhooks`,
   `POST /api/integrations/webhooks/secret`,
   `POST /api/integrations/webhooks/test`,
   `GET/POST /api/integrations/webhooks/deliveries`.
+- **Desconectar integração** (`DELETE /api/integrations/webhooks`): desliga o
+  envio, zera `webhook_url` e `webhook_secret` e registra a desconexão em
+  `webhook_deliveries` (`integration.disconnected`, `status = "skipped"`),
+  preservando `webhook_events`, o histórico e os pedidos.
 - Migração: `20261127000001_create_order_webhooks.sql` (colunas `webhook_*` em
   `establishments` + tabela `webhook_deliveries`). Sem ela, as rotas respondem
   `migration_required: true` com o SQL/DDL pronto para o SQL Editor.
@@ -906,9 +910,14 @@ Delivery** e o PDV devolve as mudanças de status por webhook.
   compartilhado, com idempotência por `external_event_id` e mapa
   `CONFIRMED`→`preparando`, `DISPATCHED`→`entrega`, `CONCLUDED`→`finalizado`,
   `CANCELLED`→`cancelado`. Nunca responde 5xx (401 só para credencial inválida).
-- **Rotas autenticadas**: `GET/PUT/POST /api/open-delivery/config` (salvar,
-  carregar e **Testar conexão**), `POST /api/open-delivery/dispatch` (reenvio) e
+- **Rotas autenticadas**: `GET/PUT/POST/DELETE /api/open-delivery/config`
+  (salvar, carregar, **Testar conexão** e **Desconectar integração**),
+  `POST /api/open-delivery/dispatch` (reenvio) e
   `GET /api/open-delivery/events` (últimos eventos).
+- **Desconectar integração** (`DELETE /api/open-delivery/config`, idempotente):
+  desliga o envio e apaga `base_url`, `client_id`, `client_secret`,
+  `merchant_id` e `webhook_secret`, mantendo `protocol_version`, `environment`,
+  `last_sync_at`, o histórico (`INTEGRATION_DISCONNECTED`) e os pedidos.
 - **Painel**: card **Open Delivery** ativo em `/painel/integracoes`
   ([`app/painel/components/OpenDeliveryCard.tsx`](app/painel/components/OpenDeliveryCard.tsx))
   com versão, ambiente, URL do PDV, credenciais, segredo de retorno e lista de

@@ -556,6 +556,12 @@ export interface OpenDeliveryInboundEvent {
 export const OPEN_DELIVERY_OUTBOUND_CREATED = "ORDER_CREATED";
 /** Evento local do botão “Testar conexão” (não vai ao PDV). */
 export const OPEN_DELIVERY_OUTBOUND_TEST = "CONNECTION_TEST";
+/**
+ * Evento local da desconexão manual da integração
+ * (`DELETE /api/open-delivery/config`): registra a auditoria no histórico, sem
+ * enviar nada ao PDV.
+ */
+export const OPEN_DELIVERY_OUTBOUND_DISCONNECTED = "INTEGRATION_DISCONNECTED";
 
 export type OpenDeliveryEventDirection = "outbound" | "inbound";
 export type OpenDeliveryEventStatus = "processed" | "failed";

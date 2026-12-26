@@ -208,6 +208,25 @@ Cada tentativa (real, teste ou reenvio) é registrada em
 
 Não há retentativa automática: falha fica registrada e o lojista decide reenviar.
 
+### 6.1 Desconectar integração
+
+O botão **Desconectar integração** (ao lado de **Salvar** / **Testar**) aparece
+quando a loja já tem URL salva ou o webhook está ligado. Ele abre um modal de
+confirmação (`DisconnectIntegrationModal`) e chama
+`DELETE /api/integrations/webhooks?establishment_id=…`, que:
+
+- grava `webhook_enabled = false`, `webhook_url = null`, `webhook_secret = null`
+  e `webhook_updated_at = now()` em `public.establishments`;
+- mantém `webhook_events` (a lista de eventos marcada pela loja) e o histórico
+  `webhook_deliveries`;
+- registra a desconexão no histórico como `event = "integration.disconnected"`,
+  `status = "skipped"`, `order_id = null` — aparece em **Últimas entregas** como
+  *Integração desconectada* / badge **Registro**, sem botão de reenvio.
+
+O segredo anterior deixa de valer imediatamente (o parceiro precisa receber URL e
+segredo novos ao reconectar) e nenhum pedido é enviado enquanto a integração não
+for salva de novo. Pedidos já existentes não são alterados.
+
 ## 7. Segurança
 
 - Somente `https://` (HTTP em texto claro exporia pedido, endereço e segredo).

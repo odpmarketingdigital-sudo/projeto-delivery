@@ -7,7 +7,9 @@
  *  - `GET/PUT /api/integrations/webhooks` → URL, eventos, segredo e estado;
  *  - `POST /api/integrations/webhooks/secret` → novo segredo de assinatura;
  *  - `POST /api/integrations/webhooks/test` → evento `order.test` (dados fake);
- *  - `GET/POST /api/integrations/webhooks/deliveries` → histórico e reenvio.
+ *  - `GET/POST /api/integrations/webhooks/deliveries` → histórico e reenvio;
+ *  - `DELETE /api/integrations/webhooks` → **Desconectar integração** (limpa a
+ *    URL, invalida o segredo e desliga o envio, sem tocar no histórico).
  *
  * A visão principal mostra a URL e o segredo de assinatura lado a lado — os
  * dois valores que o lojista precisa enviar ao parceiro —, junto do
@@ -20,8 +22,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { DisconnectIntegrationModal } from "./DisconnectIntegrationModal";
 import {
   WEBHOOK_DELIVERY_HEADER,
+  WEBHOOK_DISCONNECT_EVENT,
   WEBHOOK_EVENTS,
   WEBHOOK_EVENT_HEADER,
   WEBHOOK_EVENT_META,
@@ -77,6 +81,10 @@ const SECONDARY_BUTTON_CLASS =
 const UTILITY_BUTTON_CLASS =
   "inline-flex items-center justify-center gap-1.5 rounded-xl px-1 py-2.5 text-sm font-semibold text-amber-700 underline decoration-amber-300 decoration-dotted underline-offset-4 transition hover:text-amber-800 focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-60";
 
+/** Ação destrutiva (desconectar integração) — vermelho contornado. */
+const DANGER_BUTTON_CLASS =
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-400/40 disabled:cursor-not-allowed disabled:opacity-60";
+
 /** Data/hora curta em pt-BR (ou "—"). */
 function formatDateTime(value: string | null): string {
   if (!value) return "—";
@@ -102,6 +110,13 @@ function deliveryStatusMeta(status: string): {
       className: "border-emerald-200 bg-emerald-50 text-emerald-700",
     };
   }
+  // `skipped` = registro local (ex.: desconexão da integração), sem envio.
+  if (status === "skipped") {
+    return {
+      label: "Registro",
+      className: "border-slate-200 bg-slate-100 text-slate-600",
+    };
+  }
   return {
     label: "Falhou",
     className: "border-red-200 bg-red-50 text-red-700",
@@ -111,6 +126,7 @@ function deliveryStatusMeta(status: string): {
 /** Rótulo amigável do evento registrado na entrega. */
 function eventLabel(event: string): string {
   if (event === WEBHOOK_TEST_EVENT) return "Pedido de teste";
+  if (event === WEBHOOK_DISCONNECT_EVENT) return "Integração desconectada";
   const [normalized] = normalizeWebhookEvents([event]);
   return normalized ? WEBHOOK_EVENT_META[normalized].label : event;
 }
@@ -277,6 +293,7 @@ export default function DeliveryWebhookCard({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [secretBusy, setSecretBusy] = useState(false);
+  const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [secretCopied, setSecretCopied] = useState(false);
   const [instructionsCopied, setInstructionsCopied] = useState(false);
@@ -287,6 +304,9 @@ export default function DeliveryWebhookCard({
 
   const selectedEventCount = normalizeWebhookEvents(config.events).length;
   const canEnable = selectedEventCount > 0;
+  /** “Desconectar” só aparece quando já existe integração configurada/ativa. */
+  const canDisconnect =
+    config.ready || config.enabled || Boolean(config.url.trim());
   const instructions = useMemo(
     () => buildPartnerInstructions({ url: config.url, secret: config.secret }),
     [config.url, config.secret]
@@ -542,6 +562,44 @@ export default function DeliveryWebhookCard({
     }
   }
 
+  /**
+   * Desconecta a integração com o sistema de entregas: desliga o envio
+   * automático, apaga a URL e invalida o segredo de assinatura. Histórico de
+   * entregas e pedidos da loja continuam intactos.
+   *
+   * Lança `Error` em caso de falha — o modal de confirmação exibe a mensagem e
+   * continua aberto para o lojista tentar de novo.
+   */
+  async function handleDisconnect() {
+    if (!establishmentId) return;
+
+    const response = await fetch(endpoint("", establishmentId), {
+      method: "DELETE",
+    });
+    const data = await readJson(response);
+    if (!response.ok) {
+      const message =
+        typeof data.error === "string"
+          ? data.error
+          : "Não foi possível desconectar a integração.";
+      throw new Error(message);
+    }
+
+    const parsed = parseConfig(data.config);
+    setConfig(parsed ?? { ...EMPTY_CONFIG, events: [...WEBHOOK_EVENTS] });
+    setSecretCopied(false);
+    setInstructionsCopied(false);
+    setDisconnectOpen(false);
+    setFeedback({
+      type: "success",
+      message:
+        "Integração desconectada. A URL e o segredo de assinatura anteriores foram invalidados e nenhum pedido será enviado automaticamente.",
+    });
+    // O histórico ganha a linha “Integração desconectada”; uma falha aqui não
+    // desfaz a desconexão já gravada no servidor.
+    await loadDeliveries().catch(() => undefined);
+  }
+
   /** Copia um texto para a área de transferência (com fallback antigo). */
   async function copyText(value: string) {
     if (navigator.clipboard?.writeText) {
@@ -686,6 +744,11 @@ export default function DeliveryWebhookCard({
             }`}
           >
             {config.enabled ? "Envio ativo" : "Envio pausado"}
+          </span>
+        )}
+        {!loading && !config.ready && (
+          <span className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+            Disponível
           </span>
         )}
       </div>
@@ -852,6 +915,16 @@ export default function DeliveryWebhookCard({
         >
           {testing ? "Enviando teste..." : "Enviar pedido de teste"}
         </button>
+        {canDisconnect && (
+          <button
+            type="button"
+            onClick={() => setDisconnectOpen(true)}
+            disabled={loading || !establishmentId}
+            className={DANGER_BUTTON_CLASS}
+          >
+            Desconectar integração
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void handleCopyInstructions()}
@@ -1063,7 +1136,7 @@ export default function DeliveryWebhookCard({
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">
-                            {delivery.status !== "success" && (
+                            {delivery.status === "failed" && (
                               <button
                                 type="button"
                                 onClick={() => void handleResend(delivery.id)}
@@ -1086,6 +1159,14 @@ export default function DeliveryWebhookCard({
           </div>
         </div>
       </details>
+
+      {disconnectOpen && (
+        <DisconnectIntegrationModal
+          integrationName="Sistema de entregas"
+          onCancel={() => setDisconnectOpen(false)}
+          onConfirm={handleDisconnect}
+        />
+      )}
     </section>
   );
 }

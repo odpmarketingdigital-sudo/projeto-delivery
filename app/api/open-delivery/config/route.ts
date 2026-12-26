@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase/menuGuard";
 import {
   OPEN_DELIVERY_MIGRATION_HINT,
+  disconnectOpenDeliveryConfig,
   emptyOpenDeliveryConfig,
   loadOpenDeliveryConfig,
   saveOpenDeliveryConfig,
@@ -20,7 +21,8 @@ import type { OpenDeliveryConfig } from "@/lib/openDelivery/types";
  *
  *  - `GET`  → configuração atual (credenciais, versão, ambiente, segredo);
  *  - `PUT`  → valida e salva (o `2.0` é recusado enquanto não envia pedidos);
- *  - `POST` → **Testar conexão** (força um novo `access_token` no PDV).
+ *  - `POST` → **Testar conexão** (força um novo `access_token` no PDV);
+ *  - `DELETE` → **Desconectar integração** (limpa URL, credenciais e segredo).
  *
  * Todas as operações exigem sessão + permissão sobre o estabelecimento; o
  * `client_secret` só aparece para o dono/super admin que abriu a tela.
@@ -213,4 +215,40 @@ export async function POST(request: Request) {
     // Sem `event_id` o teste nem chegou a autenticar (configuração incompleta).
     { status: result.ok ? 200 : result.eventId ? 200 : 400 }
   );
+}
+
+/**
+ * DELETE /api/open-delivery/config?establishment_id=...
+ * Desconecta a integração Open Delivery: desliga o envio automático, apaga a
+ * URL do PDV, as credenciais OAuth2 e o segredo de retorno. O histórico de
+ * eventos e os pedidos da loja continuam intactos.
+ */
+export async function DELETE(request: Request) {
+  const auth = await authorize(
+    new URL(request.url).searchParams.get("establishment_id")
+  );
+  if (!auth.ok) return auth.response;
+
+  const adminClient = createAdminClient();
+  const result = await disconnectOpenDeliveryConfig(
+    adminClient,
+    auth.establishmentId
+  );
+
+  if (!result.ok) {
+    return NextResponse.json(
+      {
+        error: result.error,
+        ...(result.migrationRequired ? { migration_required: true } : {}),
+      },
+      { status: result.status }
+    );
+  }
+
+  return NextResponse.json({
+    config: serializeConfig(result.config),
+    configured: false,
+    disconnected: true,
+    migration_required: false,
+  });
 }

@@ -26,6 +26,7 @@ import {
   normalizeWebhookEvents,
   normalizeWebhookUrl,
   WEBHOOK_DELIVERY_HEADER,
+  WEBHOOK_DISCONNECT_EVENT,
   WEBHOOK_EVENT_HEADER,
   WEBHOOK_SECRET_PREFIX,
   WEBHOOK_SIGNATURE_HEADER,
@@ -464,6 +465,15 @@ export async function resendWebhookDelivery(input: {
     if (!data) return attemptError("Entrega não encontrada para esta loja.");
 
     const row = data as Record<string, unknown>;
+
+    // Linhas `skipped` são registro de auditoria (ex.: desconexão da
+    // integração): não existe pedido para reenviar ao parceiro.
+    if (row.status === "skipped") {
+      return attemptError(
+        "Este registro é apenas histórico (integração desconectada) e não pode ser reenviado."
+      );
+    }
+
     const payload = row.payload as OrderWebhookPayload | null;
     if (!payload || typeof payload !== "object") {
       return attemptError("Payload da entrega indisponível para reenvio.");
@@ -490,6 +500,112 @@ export async function resendWebhookDelivery(input: {
   } catch (error) {
     console.error("[webhooks] erro inesperado no reenvio", error);
     return attemptError("Não foi possível reenviar a entrega agora.");
+  }
+}
+
+/** Registro local da desconexão em `webhook_deliveries` (ignora bases sem a tabela). */
+async function recordDisconnect(
+  admin: AdminClient,
+  input: {
+    establishmentId: string;
+    previousUrl: string | null;
+    disconnectedAt: string;
+  }
+): Promise<void> {
+  const { error } = await admin.from(WEBHOOK_DELIVERIES_TABLE).insert({
+    id: randomUUID(),
+    establishment_id: input.establishmentId,
+    order_id: null,
+    event: WEBHOOK_DISCONNECT_EVENT,
+    target_url: input.previousUrl ?? "",
+    status: "skipped",
+    http_status: null,
+    duration_ms: 0,
+    attempt: 1,
+    is_test: false,
+    payload: {
+      reason: "manual_disconnect",
+      disconnected_at: input.disconnectedAt,
+      previous_url: input.previousUrl,
+    },
+    response_body: null,
+    error_message: null,
+  });
+
+  if (error && !isMissingSchemaError(error)) {
+    console.error("[webhooks] falha ao registrar desconexão", error.message);
+  }
+}
+
+/** Resultado da desconexão do webhook. */
+export type WebhookDisconnectResult =
+  | { ok: true; config: WebhookStoreConfig }
+  | { ok: false; status: number; error: string; migrationRequired?: boolean };
+
+/**
+ * Desconecta a integração com o sistema de entregas.
+ *
+ * Limpa apenas o vínculo: `webhook_enabled = false`, `webhook_url` e
+ * `webhook_secret` viram `NULL` (a URL e o segredo antigos deixam de valer
+ * imediatamente). A preferência de eventos (`webhook_events`), o histórico de
+ * `webhook_deliveries` e todos os pedidos da loja continuam intactos — a
+ * desconexão fica registrada no histórico como `integration.disconnected`.
+ */
+export async function disconnectWebhookConfig(input: {
+  establishmentId: string;
+}): Promise<WebhookDisconnectResult> {
+  try {
+    const admin = createAdminClient();
+    const current = await loadWebhookConfig(admin, input.establishmentId);
+    if (!current) {
+      return { ok: false, status: 404, error: "Estabelecimento não encontrado." };
+    }
+
+    const disconnectedAt = new Date().toISOString();
+
+    const { error } = await admin
+      .from("establishments")
+      .update({
+        webhook_enabled: false,
+        webhook_url: null,
+        webhook_secret: null,
+        webhook_updated_at: disconnectedAt,
+      })
+      .eq("id", input.establishmentId);
+
+    if (error) {
+      if (isMissingWebhookColumnError(error)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `As colunas de webhook ainda não existem no banco. Execute a migração ${WEBHOOK_MIGRATION_FILE}.`,
+          migrationRequired: true,
+        };
+      }
+      console.error("[webhooks] falha ao desconectar", error.message);
+      return { ok: false, status: 500, error: "Não foi possível desconectar a integração." };
+    }
+
+    await recordDisconnect(admin, {
+      establishmentId: input.establishmentId,
+      previousUrl: current.url,
+      disconnectedAt,
+    });
+
+    return {
+      ok: true,
+      config: {
+        ...current,
+        enabled: false,
+        url: null,
+        secret: null,
+        updatedAt: disconnectedAt,
+        ready: false,
+      },
+    };
+  } catch (error) {
+    console.error("[webhooks] erro inesperado ao desconectar", error);
+    return { ok: false, status: 500, error: "Não foi possível desconectar a integração." };
   }
 }
 

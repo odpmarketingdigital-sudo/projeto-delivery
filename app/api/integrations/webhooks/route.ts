@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase/menuGuard";
 import {
   createWebhookSecret,
+  disconnectWebhookConfig,
   isMissingWebhookColumnError,
   loadWebhookConfig,
   WEBHOOK_COLUMNS_SQL,
@@ -253,5 +254,64 @@ export async function PUT(request: Request) {
     migration_required: false,
   });
 }
+
+/**
+ * DELETE /api/integrations/webhooks?establishment_id=...
+ * Desconecta o sistema de entregas: desliga o envio automático, apaga a URL e
+ * invalida o segredo de assinatura. A preferência de eventos, o histórico de
+ * entregas e os pedidos da loja continuam intactos.
+ */
+export async function DELETE(request: Request) {
+  const guard = await requireMenuAccess();
+  if (!guard.ok) return guard.response;
+
+  const resolved = await resolveMenuEstablishment(
+    guard.user.id,
+    guard.isSuperAdmin,
+    new URL(request.url).searchParams.get("establishment_id")
+  );
+  if ("response" in resolved) return resolved.response;
+
+  const allowed = await canManageEstablishment(
+    guard.user.id,
+    guard.isSuperAdmin,
+    resolved.id
+  );
+  if (!allowed) {
+    return NextResponse.json(
+      { error: "Você não tem acesso à configuração de webhook desta loja." },
+      { status: 403 }
+    );
+  }
+
+  const result = await disconnectWebhookConfig({ establishmentId: resolved.id });
+
+  if (!result.ok) {
+    return NextResponse.json(
+      {
+        error: result.error,
+        migration_required: result.migrationRequired === true,
+        ...(result.migrationRequired ? { sql: WEBHOOK_COLUMNS_SQL } : {}),
+      },
+      { status: result.status }
+    );
+  }
+
+  const config = result.config;
+
+  return NextResponse.json({
+    config: {
+      enabled: config.enabled,
+      url: config.url,
+      secret: config.secret,
+      events: config.events,
+      updated_at: config.updatedAt,
+      ready: config.ready,
+    },
+    disconnected: true,
+    migration_required: false,
+  });
+}
+
 
 
