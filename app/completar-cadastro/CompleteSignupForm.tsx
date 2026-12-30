@@ -13,6 +13,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CNPJ_SITUACAO_ATIVA, lookupCnpj, type CnpjInfo } from "@/lib/cnpj";
 import {
+  BUSINESS_SEGMENT_OPTIONS,
+  DEFAULT_BUSINESS_SEGMENT,
+  type BusinessSegment,
+} from "@/lib/businessProfile";
+import {
   DOCUMENT_PLACEHOLDERS,
   DOCUMENT_TYPE_LABELS,
   MAX_NAME_LENGTH,
@@ -34,6 +39,7 @@ import { TRIAL_DAYS } from "@/lib/subscriptions";
 type Field =
   | "owner_name"
   | "establishment_name"
+  | "business_segment"
   | "document_type"
   | "document_number"
   | "whatsapp"
@@ -42,6 +48,8 @@ type Field =
 interface FormState {
   owner_name: string;
   establishment_name: string;
+  /** Ramo de atuação (`food_service` = Alimentação, padrão). */
+  business_segment: BusinessSegment;
   document_type: DocumentType;
   document_number: string;
   whatsapp: string;
@@ -93,6 +101,7 @@ function describeCompany(info: CnpjInfo): string {
 const FIELD_ORDER: Field[] = [
   "owner_name",
   "establishment_name",
+  "business_segment",
   "document_type",
   "document_number",
   "whatsapp",
@@ -107,6 +116,7 @@ const API_FIELD_MAP: Record<string, Field> = {
   owner_name: "owner_name",
   name: "establishment_name",
   establishment_name: "establishment_name",
+  business_segment: "business_segment",
   document_type: "document_type",
   document_number: "document_number",
   whatsapp: "whatsapp",
@@ -209,6 +219,7 @@ function FieldShell({
 const FIELD_IDS: Record<Field, string> = {
   owner_name: "owner_name",
   establishment_name: "establishment_name",
+  business_segment: "business_segment",
   document_type: "document_type",
   document_number: "document_number",
   whatsapp: "whatsapp",
@@ -250,6 +261,9 @@ export function CompleteSignupForm({
   const [form, setForm] = useState<FormState>({
     owner_name: initialOwnerName,
     establishment_name: "",
+    // Padrão do sistema (`food_service` = Alimentação); o lojista pode trocar
+    // para "Outros ramos" e ajustar depois em Configurações › Loja.
+    business_segment: DEFAULT_BUSINESS_SEGMENT,
     document_type: "cpf",
     document_number: "",
     whatsapp: "",
@@ -429,6 +443,11 @@ export function CompleteSignupForm({
     clearError("slug");
   };
 
+  const handleBusinessSegmentChange = (segment: BusinessSegment) => {
+    setForm((prev) => ({ ...prev, business_segment: segment }));
+    clearError("business_segment");
+  };
+
   const handleDocumentTypeChange = (type: DocumentType) => {
     setForm((prev) => ({
       ...prev,
@@ -487,6 +506,7 @@ export function CompleteSignupForm({
           document_number: draft.documentNumber,
           whatsapp: draft.whatsapp,
           slug: draft.slug,
+          business_segment: form.business_segment,
         }),
       });
 
@@ -667,6 +687,55 @@ export function CompleteSignupForm({
                   }
                   className={`${INPUT_BASE} ${errors.establishment_name ? INPUT_ERROR : INPUT_OK}`}
                 />
+              </FieldShell>
+
+              <FieldShell
+                htmlFor="business_segment"
+                label="Ramo de atuação"
+                hint="Ajusta módulos e rótulos do painel (mesas, taxa de garçom, cardápio). Dá para mudar depois em Configurações › Loja."
+                error={errors.business_segment}
+              >
+                <div
+                  id="business_segment"
+                  role="radiogroup"
+                  aria-label="Ramo de atuação"
+                  tabIndex={-1}
+                  className="grid gap-2 sm:grid-cols-2"
+                >
+                  {BUSINESS_SEGMENT_OPTIONS.map((option) => {
+                    const active = form.business_segment === option.segment;
+                    return (
+                      <button
+                        key={option.segment}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() =>
+                          handleBusinessSegmentChange(option.segment)
+                        }
+                        className={`rounded-xl border p-3 text-left transition ${
+                          active
+                            ? "border-amber-400/70 bg-amber-400/10"
+                            : "border-gray-700 bg-gray-900/70 hover:border-gray-600"
+                        }`}
+                      >
+                        <span
+                          className={`block text-sm font-bold ${
+                            active ? "text-amber-300" : "text-gray-200"
+                          }`}
+                        >
+                          {option.label}
+                        </span>
+                        <span className="mt-1 block text-xs leading-relaxed text-gray-400">
+                          {option.description}
+                        </span>
+                        <span className="mt-2 block text-[11px] leading-relaxed text-gray-500">
+                          {option.examples.join(" · ")}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </FieldShell>
 
               <FieldShell

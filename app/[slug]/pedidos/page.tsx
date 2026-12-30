@@ -10,6 +10,7 @@ import {
 } from "@/app/components/StorefrontBottomNav";
 import { useTrackableOrder } from "@/app/components/useTrackableOrder";
 import { useIsMounted } from "@/app/components/useIsMounted";
+import { useStorefrontProfile } from "@/app/components/useStorefrontProfile";
 import {
   formatEstimatedDeliveryWindowLabel,
   parseEstimatedDeliveryWindow,
@@ -163,6 +164,14 @@ function OrdersHistoryPage() {
   // Destino de "Cardápio" na barra inferior (slug público da loja da rota).
   const menuHref = slug ? `/${slug}` : null;
 
+  /**
+   * Perfil do nicho da loja da rota (`useStorefrontProfile`): a barra inferior
+   * e o atalho de volta usam `catalogLabel` ("Cardápio" × "Catálogo"). Enquanto
+   * a leitura não chega (ou em falha) vale o perfil padrão `food_service`.
+   */
+  const businessProfile = useStorefrontProfile(slug);
+  const catalogLabel = businessProfile.catalogLabel;
+
   // Aba "Acompanhar pedido": mesma regra da vitrine — só habilita quando a
   // sessão do cliente tem pedido em andamento (ou concluído hoje) nesta loja.
   const { orderId: trackOrderId, isLoading: isTrackLoading } =
@@ -295,7 +304,7 @@ function OrdersHistoryPage() {
         <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
         </svg>
-        Voltar ao cardápio
+        Voltar ao {catalogLabel.toLowerCase()}
       </Link>
 
       <header className="mb-6 text-center">
@@ -612,6 +621,8 @@ function OrdersHistoryPage() {
           trackHref={trackOrderId ? `/pedido/${trackOrderId}` : null}
           ordersHref={slug ? `/${slug}/pedidos` : null}
           isTrackLoading={isTrackLoading}
+          catalogLabel={catalogLabel}
+          catalogIcon={businessProfile.catalogIcon}
         />
       </div>
     </div>

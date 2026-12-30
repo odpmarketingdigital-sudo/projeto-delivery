@@ -8,6 +8,7 @@ import type {
   StorefrontMenu,
 } from "@/lib/types";
 import { sortByOrder } from "@/lib/menuOrder";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import { buildMenuOptionGroups } from "@/lib/optionGroups";
 import { isHalfHalfCompanion } from "@/lib/halfHalf";
 import { describeNextOpening, getCurrentClosingTime, isStoreOpen } from "@/lib/openingHours";
@@ -64,6 +65,20 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
   const [menu, setMenu] = useState<StorefrontMenu | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  /**
+   * Perfil do nicho da loja (`lib/businessProfile.ts`), derivado do
+   * `business_segment` que o `/api/menu` devolve junto da loja: define os
+   * rótulos "Cardápio" × "Catálogo" (título, carregamento, erro, barra
+   * inferior) e o placeholder de observações do item. Enquanto o cardápio
+   * carrega (ou em base legada sem a coluna) cai em `food_service` — exatamente
+   * os textos de antes.
+   */
+  const businessProfile = useMemo(
+    () => getBusinessProfile(menu?.establishment ?? null),
+    [menu]
+  );
+  const catalogLabel = businessProfile.catalogLabel;
 
   // Flag de montagem: separa o que só existe no NAVEGADOR (relógio local, fuso
   // do cliente, storage) do HTML gerado no servidor. Sem ela o badge
@@ -397,7 +412,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
           {/* Nome, Descrição e Badge de Entrega — tudo centralizado */}
           <div className="mt-2.5 flex flex-col items-center justify-center gap-1.5">
             <h1 className="text-2xl font-black tracking-tight text-gray-900 dark:text-white sm:text-3xl">
-              {menu?.establishment.name ?? "Cardápio"}
+              {menu?.establishment.name ?? catalogLabel}
             </h1>
 
             {menu?.establishment.description ? (
@@ -530,7 +545,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
       {/* Barra de Navegação por Categorias (Sticky Top ao Rolar) */}
       {categories.length > 0 && (
       <nav
-        aria-label="Categorias do cardápio"
+        aria-label={`Categorias do ${catalogLabel.toLowerCase()}`}
         className="sticky top-0 z-30 border-b border-gray-200/70 bg-gray-50/95 px-4 py-3 backdrop-blur-sm dark:border-gray-800 dark:bg-gray-950/95 sm:px-6"
       >
         <div className="mx-auto max-w-2xl">
@@ -663,7 +678,9 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
                   d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
                 />
               </svg>
-              <p className="text-sm font-medium">Carregando cardápio...</p>
+              <p className="text-sm font-medium">
+                Carregando {catalogLabel.toLowerCase()}...
+              </p>
             </div>
           )}
 
@@ -674,7 +691,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
               className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center dark:border-red-900/50 dark:bg-red-950/40"
             >
               <h2 className="text-lg font-bold text-red-700 dark:text-red-300">
-                Não foi possível carregar o cardápio
+                Não foi possível carregar o {catalogLabel.toLowerCase()}
               </h2>
               <p className="mt-1 text-sm text-red-600 dark:text-red-400">
                 {loadError}
@@ -686,7 +703,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
           {!isLoading && !loadError && categories.length === 0 && (
             <div className="rounded-2xl border border-gray-200 bg-white p-8 text-center dark:border-gray-800 dark:bg-gray-900">
               <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-                Cardápio em construção
+                {catalogLabel} em construção
               </h2>
               <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 Nenhum item disponível no momento. Volte em breve!
@@ -728,6 +745,7 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
         key={modalKey}
         product={selectedProduct}
         halfHalfOptions={halfHalfOptions}
+        businessProfile={businessProfile}
         onClose={() => setSelectedProduct(null)}
       />
 
@@ -773,6 +791,8 @@ export default function Storefront({ slug }: { slug?: string } = {}) {
             trackHref={trackHref}
             ordersHref={ordersHref}
             isTrackLoading={isTrackLoading}
+            catalogLabel={catalogLabel}
+            catalogIcon={businessProfile.catalogIcon}
           />
         )}
       </div>

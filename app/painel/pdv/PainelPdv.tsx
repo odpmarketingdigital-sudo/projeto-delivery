@@ -7,8 +7,13 @@ import {
   type InStoreOrderLine,
 } from "@/app/painel/mesas/InStoreProductModal";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import { halfHalfFlavorsLabel } from "@/lib/halfHalf";
 import { buildMenuOptionGroups } from "@/lib/optionGroups";
+import {
+  filterProductsBySearch,
+  findExactProductByCode,
+} from "@/lib/productSearch";
 import { requestOrderPrint } from "@/lib/printClient";
 import {
   IN_STORE_PAYMENT_OPTIONS,
@@ -581,6 +586,15 @@ export function PainelPdv() {
     [establishments, selectedId]
   );
 
+  /** Perfil do ramo (`showHalfAndHalf` etc.) da loja selecionada. */
+  const businessProfile = useMemo(
+    () =>
+      getBusinessProfile(
+        establishments.find((est) => est.id === selectedId) ?? null
+      ),
+    [establishments, selectedId]
+  );
+
   const products = useMemo(() => menu?.products ?? [], [menu]);
 
   /** Categorias exibidas como filtro (por `category_id`, com o nome junto). */
@@ -596,10 +610,15 @@ export function PainelPdv() {
     );
   }, [products]);
 
-  /** Produtos disponíveis para venda com busca + filtro de categoria. */
+  /**
+   * Produtos disponíveis para venda com busca + filtro de categoria.
+   *
+   * A busca aceita nome, SKU e código de barras (`lib/productSearch.ts`) e
+   * ordena por relevância: bipar um código de barras coloca o item exato em
+   * primeiro lugar na lista.
+   */
   const visibleProducts = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return products.filter((product) => {
+    const available = products.filter((product) => {
       if (!product.is_active) return false;
       if (product.track_stock && (Number(product.stock_quantity) || 0) <= 0) {
         return false;
@@ -610,12 +629,9 @@ export function PainelPdv() {
       ) {
         return false;
       }
-      if (!term) return true;
-      return (
-        product.name.toLowerCase().includes(term) ||
-        (product.description ?? "").toLowerCase().includes(term)
-      );
+      return true;
     });
+    return filterProductsBySearch(available, search);
   }, [products, search, categoryFilter]);
 
   /** Produtos que abrem grupos de adicionais no configurador. */
@@ -1450,9 +1466,10 @@ export function PainelPdv() {
             </h1>
             <p className="mt-1 text-sm text-slate-600">
               Escolha o canal (balcão, retirada, delivery ou mesa), monte o
-              carrinho no cardápio, receba tudo de uma vez ou em pagamentos
-              parciais/múltiplas formas (com bandeira do cartão), calcule o
-              troco e imprima o cupom não fiscal na térmica.
+              carrinho no {businessProfile.catalogLabel.toLowerCase()}, receba
+              tudo de uma vez ou em pagamentos parciais/múltiplas formas (com
+              bandeira do cartão), calcule o troco e imprima o cupom não fiscal
+              na térmica.
             </p>
           </div>
 
@@ -1555,7 +1572,9 @@ export function PainelPdv() {
           <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">Cardápio</h2>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {businessProfile.catalogLabel}
+                </h2>
                 {!isLoadingMenu && !menuError && (
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
                     {visibleProducts.length} item(ns)
@@ -1580,8 +1599,20 @@ export function PainelPdv() {
                   type="search"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Buscar item…"
-                  aria-label="Buscar item no cardápio"
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    // Leitor de código de barras: digita os dígitos e manda
+                    // Enter. Com código/SKU exato, o item abre direto no
+                    // configurador (sem clique na lista).
+                    const match = findExactProductByCode(visibleProducts, search);
+                    if (!match) return;
+                    event.preventDefault();
+                    if (isPartialLocked) return;
+                    setConfiguring(match);
+                    setSearch("");
+                  }}
+                  placeholder="Nome, SKU ou código de barras…"
+                  aria-label={`Buscar item no ${businessProfile.catalogLabel.toLowerCase()} por nome, SKU ou código de barras`}
                   className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
                 />
               </div>
@@ -1615,7 +1646,9 @@ export function PainelPdv() {
                 {menuError}
               </p>
             ) : isLoadingMenu ? (
-              <p className="mt-3 text-sm text-slate-500">Carregando cardápio…</p>
+              <p className="mt-3 text-sm text-slate-500">
+                Carregando {businessProfile.catalogLabel.toLowerCase()}…
+              </p>
             ) : visibleProducts.length === 0 ? (
               <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-sm text-slate-500">
                 Nenhum item disponível para os filtros escolhidos.
@@ -1642,6 +1675,13 @@ export function PainelPdv() {
                         <span className="line-clamp-2 text-sm font-semibold leading-snug text-slate-900 transition group-hover:text-emerald-800">
                           {product.name}
                         </span>
+                        {(product.sku || product.barcode) && (
+                          <span className="truncate text-[10px] font-medium tabular-nums text-slate-400">
+                            {[product.sku, product.barcode]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        )}
                         {(hasOptions || stock !== null) && (
                           <span className="flex flex-wrap items-center gap-1">
                             {hasOptions && (
@@ -1701,7 +1741,8 @@ export function PainelPdv() {
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
               {lines.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-slate-200 bg-white p-4 text-center text-sm text-slate-500">
-                  Toque em um item do cardápio para começar a venda.
+                  Toque em um item do {businessProfile.catalogLabel.toLowerCase()}{" "}
+                  para começar a venda.
                 </p>
               ) : (
                 <fieldset disabled={isPartialLocked} className="min-w-0">
@@ -2504,6 +2545,7 @@ export function PainelPdv() {
           products={products}
           addonGroups={menu.addonGroups}
           addons={menu.addons}
+          showHalfAndHalf={businessProfile.showHalfAndHalf}
           onConfirm={handleAddLine}
           onClose={() => setConfiguring(null)}
         />

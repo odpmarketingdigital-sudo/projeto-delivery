@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { DEFAULT_BUSINESS_PROFILE } from "@/lib/businessProfile";
 import type {
   MenuAddon,
   MenuAddonGroup,
@@ -17,6 +18,10 @@ import {
   maxQuantityFor,
   normalizeProductUnit,
 } from "@/lib/units";
+import {
+  filterProductsBySearch,
+  normalizeProductSearchText,
+} from "@/lib/productSearch";
 import { QuantityStepper } from "@/app/components/QuantityStepper";
 
 /**
@@ -54,6 +59,17 @@ export interface InStoreOrderModalProps {
   channel: "table" | "counter";
   /** Mesa selecionada (obrigatória em `channel = "table"`). */
   table: RestaurantTable | null;
+  /**
+   * Habilita o meio a meio no configurador de item (`showHalfAndHalf` do ramo
+   * da loja). Padrão `true` — o salão só é liberado em Alimentação.
+   */
+  showHalfAndHalf?: boolean;
+  /**
+   * Texto de ajuda do campo de observação do item (`observationPlaceholder`
+   * do perfil do ramo — ver `getBusinessProfile`). Repassado ao
+   * <InStoreProductModal>; omitido cai no placeholder padrão do perfil.
+   */
+  observationPlaceholder?: string;
   onClose: () => void;
   /** Chamado após o pedido ser criado (mensagem já formatada). */
   onCreated: (message: string) => void;
@@ -71,6 +87,8 @@ export function InStoreOrderModal({
   establishmentId,
   channel,
   table,
+  showHalfAndHalf = true,
+  observationPlaceholder = DEFAULT_BUSINESS_PROFILE.observationPlaceholder,
   onClose,
   onCreated,
 }: InStoreOrderModalProps) {
@@ -152,13 +170,21 @@ export function InStoreOrderModal({
   );
 
   const products = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const term = normalizeProductSearchText(search);
     if (!term) return activeProducts;
-    return activeProducts.filter((product) =>
-      `${product.name} ${product.category_name ?? ""}`
-        .toLowerCase()
-        .includes(term)
-    );
+    // Busca por nome, SKU e código de barras (itens com código exato vêm
+    // primeiro) — o mesmo helper do PDV (`lib/productSearch.ts`).
+    const matches = filterProductsBySearch(activeProducts, search);
+    const seen = new Set(matches.map((product) => product.id));
+    // Mantém a busca pela categoria, como antes.
+    for (const product of activeProducts) {
+      if (seen.has(product.id)) continue;
+      if (normalizeProductSearchText(product.category_name).includes(term)) {
+        seen.add(product.id);
+        matches.push(product);
+      }
+    }
+    return matches;
   }, [activeProducts, search]);
 
   /** Total informativo (o servidor recalcula com os preços do banco). */
@@ -357,7 +383,7 @@ export function InStoreOrderModal({
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Buscar produto…"
+                placeholder="Buscar por nome, SKU ou código…"
                 className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-amber-500"
               />
             </div>
@@ -606,6 +632,8 @@ export function InStoreOrderModal({
           products={activeProducts}
           addonGroups={menu?.addonGroups ?? []}
           addons={menu?.addons ?? []}
+          showHalfAndHalf={showHalfAndHalf}
+          observationPlaceholder={observationPlaceholder}
           onClose={() => setConfiguring(null)}
           onConfirm={(line) => {
             addLine(line);

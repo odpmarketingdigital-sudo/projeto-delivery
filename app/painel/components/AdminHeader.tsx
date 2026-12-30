@@ -12,7 +12,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { createClient } from "@/lib/supabase/client";
-import { SidebarMenuButton } from "./PanelShell";
+import { SidebarMenuButton, usePanelShell } from "./PanelShell";
 import { TrialNoticeButton } from "./TrialNotice";
 
 /**
@@ -21,7 +21,9 @@ import { TrialNoticeButton } from "./TrialNotice";
  * A navegação principal vive na sidebar escura (<PanelShell>); aqui ficam
  * apenas o atalho mobile do menu, a identificação do painel, o contexto
  * (papel/loja), o atalho do aviso de teste/assinatura (<TrialNoticeButton>,
- * discreto) e o botão "Ver Meu Cardápio".
+ * discreto) e o botão de abertura da vitrine — o rótulo vem do perfil do nicho
+ * (`usePanelShell().businessProfile`): "Ver cardápio"/"Cardápio" em Alimentação
+ * e "Ver catálogo"/"Catálogo" em Outros ramos.
  *
  * O selo do painel do estabelecimento mostra o `establishment_id` abreviado
  * (`Loja: 1a2b3c4d…`) com o UUID completo no `title` — um clique copia o ID
@@ -50,6 +52,14 @@ export function AdminHeader({
   badge,
 }: AdminHeaderProps) {
   const supabase = useMemo(() => createClient(), []);
+
+  /**
+   * Perfil do nicho da loja ativa (publicado pelo `<PanelShell>`):
+   * `"Cardápio"` em Alimentação × `"Catálogo"` em Outros ramos. Fora do shell
+   * (ex.: páginas do super admin) cai no perfil padrão.
+   */
+  const { businessProfile } = usePanelShell();
+  const catalogLabel = businessProfile.catalogLabel;
 
   // Slug público da loja selecionada (URL da vitrine: `/${slug}`).
   // Guardamos o id junto do slug para DERIVAR o valor atual: quando
@@ -221,7 +231,7 @@ export function AdminHeader({
               href={publicHref}
               target="_blank"
               rel="noopener noreferrer"
-              title="Abre o cardápio público em uma nova aba"
+              title={`Abre o ${catalogLabel.toLowerCase()} público em uma nova aba`}
               className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3.5 py-2 text-sm font-bold text-slate-950 transition hover:bg-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <svg
@@ -238,8 +248,10 @@ export function AdminHeader({
                 <path d="M15 3h6v6" />
                 <path d="M10 14 21 3" />
               </svg>
-              <span className="hidden sm:inline">Ver Meu Cardápio</span>
-              <span className="sm:hidden">Cardápio</span>
+              <span className="hidden sm:inline">
+                {businessProfile.storefrontCtaLabel}
+              </span>
+              <span className="sm:hidden">{catalogLabel}</span>
             </a>
           )}
         </div>

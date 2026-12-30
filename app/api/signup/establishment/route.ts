@@ -23,6 +23,7 @@
 
 import { NextResponse } from "next/server";
 import { sendWelcomeEmailSafely } from "@/lib/email/welcome";
+import { readBusinessSegment } from "@/lib/businessProfile";
 import {
   normalizeEstablishmentDraft,
   ownerNameError,
@@ -48,6 +49,8 @@ interface SignupEstablishmentBody {
   whatsapp?: unknown;
   phone?: unknown;
   slug?: unknown;
+  /** Ramo de atuação (`food_service` | `retail`); ausente = `food_service`. */
+  business_segment?: unknown;
 }
 
 /** Ordem de exibição dos erros (o primeiro vira a mensagem principal). */
@@ -138,6 +141,17 @@ export async function POST(request: Request) {
   const invalid = firstError(errors);
   if (invalid) return fail(invalid.message, 400, invalid.field);
 
+  // 4.1) Ramo de atuação (nicho) — ausente/vazio cai em `food_service`
+  // (payloads antigos seguem válidos); valor desconhecido é recusado com 400.
+  const businessSegment = readBusinessSegment(body.business_segment);
+  if (!businessSegment) {
+    return fail(
+      'Escolha um ramo de atuação válido: "food_service" (Alimentação) ou "retail" (Outros ramos).',
+      400,
+      "business_segment"
+    );
+  }
+
   // 5) Persistência (service role: ignora RLS e resolve o dono pela sessão).
   const normalized = normalizeEstablishmentDraft(draft);
   const adminClient = createAdminClient();
@@ -149,6 +163,7 @@ export async function POST(request: Request) {
     documentType: normalized.documentType,
     documentNumber: normalized.documentNumber,
     slug: normalized.slug,
+    businessSegment,
   });
 
   if (!result.ok) return fail(result.error, result.status, result.field);

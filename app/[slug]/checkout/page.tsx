@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import { CheckoutForm } from "@/app/components/CheckoutForm";
 import { StoreUnavailable } from "@/app/components/StoreUnavailable";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import { resolvePublicStore } from "@/lib/storeAvailability";
 
 export const instant = false;
@@ -40,7 +41,12 @@ export default async function SlugCheckoutPage({ params }: PageProps) {
   // Acesso direto ao checkout de uma loja fora do ar: bloqueia também aqui
   // (o link pode ter sido salvo antes do cancelamento).
   if (store.state === "offline") {
-    return <StoreUnavailable storeName={store.name} />;
+    return (
+      <StoreUnavailable
+        storeName={store.name}
+        catalogLabel={getBusinessProfile(store.businessSegment).catalogLabel}
+      />
+    );
   }
 
   return <CheckoutForm slug={slug} />;

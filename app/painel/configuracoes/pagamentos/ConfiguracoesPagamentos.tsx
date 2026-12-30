@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import type { Establishment } from "@/lib/types";
 import {
   MAX_MEAL_VOUCHER_NAME_LENGTH,
@@ -524,6 +525,15 @@ export function ConfiguracoesPagamentos() {
   const pixColumnsPending =
     Boolean(establishment) && establishment?.pix_enabled === undefined;
 
+  /**
+   * Perfil do ramo da loja (`lib/businessProfile.ts`): a **Taxa de garçom**
+   * (`ServiceFeeCard`) só existe em nichos com salão (`showServiceFee`), ou
+   * seja, some em "Outros ramos" (petshop, distribuidora, lojas em geral).
+   * Lojas sem `business_segment` (ou base sem a coluna) caem em Alimentação,
+   * mantendo o comportamento anterior.
+   */
+  const businessProfile = getBusinessProfile(establishment);
+
   const isLoading = isEstablishmentLoading || isSettingsLoading;
   const hasEstablishment = Boolean(establishment) && !loadError;
 
@@ -534,7 +544,11 @@ export function ConfiguracoesPagamentos() {
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 overflow-x-hidden p-4 sm:p-6 lg:p-8">
         <SettingsPageHeader
           title="Pagamentos"
-          description="Pix Direto (recebimento na sua chave), vale-refeição, cartão na entrega e taxa de garçom do salão."
+          description={
+            businessProfile.showServiceFee
+              ? "Pix Direto (recebimento na sua chave), vale-refeição, cartão na entrega e taxa de garçom do salão."
+              : "Pix Direto (recebimento na sua chave), vale-refeição e cartão na entrega."
+          }
         >
           {isSuperAdmin && (
             <SettingsEstablishmentSelect
@@ -1036,8 +1050,11 @@ export function ConfiguracoesPagamentos() {
                 fica no modal de recebimento (Mesas e PDV) e decide, pagamento a
                 pagamento, se a taxa entra ou não. O card tem salvamento próprio
                 (`PUT /api/establishment/service-fee`), por isso não participa da
-                barra sticky desta página. */}
-            {selectedId && <ServiceFeeCard establishmentId={selectedId} />}
+                barra sticky desta página. Só aparece em ramos com salão
+                (`showServiceFee` — some em "Outros ramos"). */}
+            {selectedId && businessProfile.showServiceFee && (
+              <ServiceFeeCard establishmentId={selectedId} />
+            )}
           </>
         )}
       </main>

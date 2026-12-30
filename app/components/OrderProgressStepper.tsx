@@ -32,6 +32,13 @@ interface OrderProgressStepperProps {
   status: OrderStatus;
   /** Modalidade do pedido — muda o texto das etapas finais na retirada. */
   deliveryType?: OrderDeliveryType;
+  /**
+   * Rótulo da etapa `preparando` (2ª da linha do tempo). Vem do nicho da loja
+   * (`getBusinessProfile(...).preparingLabel`): "Em preparo" em Alimentação ×
+   * "Em separação" em Outros ramos. Omitido = `STEP_LABELS.preparando`,
+   * mantendo o texto anterior.
+   */
+  preparingLabel?: string;
 }
 
 /**
@@ -47,11 +54,17 @@ interface OrderProgressStepperProps {
 export function OrderProgressStepper({
   status,
   deliveryType = "entrega",
+  preparingLabel,
 }: OrderProgressStepperProps) {
   const currentIndex = ORDER_STATUS_FLOW.indexOf(status);
   const isCancelled = status === "cancelado";
-  const labels =
+  const baseLabels =
     deliveryType === "retirada" ? PICKUP_STEP_LABELS : STEP_LABELS;
+  // Rótulo do nicho na etapa `preparando`; vazio/ausente mantém o padrão.
+  const preparing = preparingLabel?.trim();
+  const labels = preparing
+    ? { ...baseLabels, preparando: preparing }
+    : baseLabels;
 
   return (
     <div className="mt-5 border-t border-black/5 pt-4 dark:border-white/10">

@@ -18,6 +18,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { BusinessSegment } from "@/lib/businessProfile";
 import type { DocumentType } from "@/lib/registration";
 import { addTrialDays } from "@/lib/subscriptions";
 
@@ -45,6 +46,12 @@ export interface SaveEstablishmentInput {
   documentNumber: string;
   /** Slug já normalizado, sem o prefixo `ipepper.com.br/`. */
   slug: string;
+  /**
+   * Ramo de atuação da loja (`business_segment`, migração 20261230000001):
+   * `food_service` (Alimentação) ou `retail` (Outros ramos). Já validado por
+   * `readBusinessSegment` na rota de cadastro.
+   */
+  businessSegment: BusinessSegment;
 }
 
 /** Códigos de falha tratados pelas rotas (viram status HTTP). */
@@ -86,6 +93,31 @@ const SUMMARY_COLUMNS_WITH_TRIAL = `${SUMMARY_COLUMNS}, trial_ends_at, subscript
 const DOCUMENT_MIGRATION_WARNING =
   "Estabelecimento salvo, mas as colunas de CPF/CNPJ ainda não existem no banco. " +
   "Execute a migração 20261110000020_add_document_to_establishments.sql.";
+
+/** Mensagem para bancos sem a coluna do ramo de atuação. */
+const BUSINESS_SEGMENT_MIGRATION_WARNING =
+  "Estabelecimento salvo, mas o ramo de atuação ainda não foi gravado: a coluna " +
+  "`business_segment` não existe. Execute a migração " +
+  "20261230000001_add_business_segment_and_product_codes.sql.";
+
+/**
+ * `true` quando a coluna `business_segment` existe na base.
+ *
+ * A checagem é uma leitura mínima (1 linha) em vez de tratar o erro no meio do
+ * INSERT/UPDATE: o cadastro é idempotente e pode rodar antes de a migração
+ * 20261230000001 ser aplicada — nesse caso a loja é salva sem o ramo e o
+ * retorno traz um `warning`.
+ */
+async function hasBusinessSegmentColumn(
+  admin: SupabaseClient
+): Promise<boolean> {
+  const { error } = await admin
+    .from("establishments")
+    .select("business_segment")
+    .limit(1);
+
+  return !error;
+}
 
 /** Converte a linha do PostgREST no resumo tipado (tolerante a nulos). */
 function readSummary(row: unknown): EstablishmentSummary {
@@ -380,23 +412,34 @@ export async function saveEstablishmentForUser(
     document_number: input.documentNumber,
   };
 
+  // Ramo de atuação (migração 20261230000001): só entra no payload quando a
+  // coluna existe — em base legada a loja é salva sem o nicho, com aviso.
+  const segmentFields = (await hasBusinessSegmentColumn(admin))
+    ? { business_segment: input.businessSegment }
+    : {};
+  const segmentWarning = Object.keys(segmentFields).length
+    ? undefined
+    : BUSINESS_SEGMENT_MIGRATION_WARNING;
+
   if (existing) {
     const updated = await admin
       .from("establishments")
-      .update({ ...identity, ...documents })
+      .update({ ...identity, ...documents, ...segmentFields })
       .eq("id", existing.id)
       .select(SUMMARY_COLUMNS_WITH_TRIAL)
       .maybeSingle();
 
     let data = updated.data;
     let error = updated.error;
-    let warning: string | undefined;
+    let warning: string | undefined = segmentWarning;
 
     if (error && isMissingDocumentColumns(error)) {
-      warning = DOCUMENT_MIGRATION_WARNING;
+      warning = warning
+        ? `${warning} ${DOCUMENT_MIGRATION_WARNING}`
+        : DOCUMENT_MIGRATION_WARNING;
       const retry = await admin
         .from("establishments")
-        .update(identity)
+        .update({ ...identity, ...segmentFields })
         .eq("id", existing.id)
         .select(SUMMARY_COLUMNS_WITH_TRIAL)
         .maybeSingle();
@@ -425,6 +468,7 @@ export async function saveEstablishmentForUser(
       user_id: userId,
       ...identity,
       ...documents,
+      ...segmentFields,
       status: "ativo",
       subscription_status: "trialing",
       trial_ends_at: addTrialDays(),
@@ -434,15 +478,18 @@ export async function saveEstablishmentForUser(
 
   let data = created.data;
   let error = created.error;
-  let warning: string | undefined;
+  let warning: string | undefined = segmentWarning;
 
   if (error && isMissingDocumentColumns(error)) {
-    warning = DOCUMENT_MIGRATION_WARNING;
+    warning = warning
+      ? `${warning} ${DOCUMENT_MIGRATION_WARNING}`
+      : DOCUMENT_MIGRATION_WARNING;
     const retry = await admin
       .from("establishments")
       .insert({
         user_id: userId,
         ...identity,
+        ...segmentFields,
         status: "ativo",
         subscription_status: "trialing",
         trial_ends_at: addTrialDays(),

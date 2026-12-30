@@ -393,7 +393,7 @@ function PanelFrame({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isActive, isLoading, isSchemaPending, error, isSuperAdmin } =
+  const { isActive, isLoading, isSchemaPending, error, isSuperAdmin, businessSegment } =
     useSubscription();
 
   const isBypassRoute = isPaywallBypassRoute(pathname);
@@ -429,6 +429,7 @@ function PanelFrame({
       currentUser={currentUser}
       isSuperAdmin={isSuperAdmin}
       isWaiterMode={isWaiterMode}
+      businessSegment={businessSegment}
     >
       {!isWaiterMode && !isMember && <OverdueBanner />}
       {isWaiterMode || isMember ? (

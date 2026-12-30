@@ -1,3 +1,4 @@
+import type { BusinessSegment } from "./businessProfile";
 import type { PixKeyType } from "./pix/brcode";
 import type { DeliveryType } from "./delivery";
 import type { PrintSettings } from "./printSettings";
@@ -76,6 +77,16 @@ export interface Product {
    * Em peso/volume a `quantidade` é decimal e o preço é por unidade de medida.
    */
   unit_type?: ProductUnit;
+  /**
+   * Código interno/SKU do produto (coluna `sku`, migração 20261230000001).
+   * Opcional: `null`/ausente = não informado.
+   */
+  sku?: string | null;
+  /**
+   * Código de barras EAN/GTIN do produto (coluna `barcode`, migração
+   * 20261230000001). Opcional: `null`/ausente = não informado.
+   */
+  barcode?: string | null;
 }
 
 export interface CartItem {
@@ -584,6 +595,15 @@ export interface Establishment {
    */
   catalog_mode_allowed?: boolean | null;
   /**
+   * Ramo de atuação da loja (coluna `business_segment`, migração
+   * 20261230000001): `food_service` (alimentação, padrão) ou `retail` (outros
+   * ramos: petshop, distribuidora de bebidas, semijoias, lojas em geral).
+   * Ausente em bases legadas — trate como `food_service` usando
+   * `getBusinessProfile(establishment)` / `normalizeBusinessSegment` de
+   * `lib/businessProfile.ts`.
+   */
+  business_segment?: BusinessSegment | null;
+  /**
    * Percentual sugerido da taxa de garçom no recebimento de mesa do salão
    * (coluna `service_fee_percent`, migração 20261219000001). `0` desativa a
    * sugestão; ausente em bases legadas — o sistema usa
@@ -891,6 +911,17 @@ export interface MenuProduct {
    * unidade de medida (ex.: R$ 69,90/kg).
    */
   unit_type?: ProductUnit;
+  /**
+   * Código interno/SKU do produto (coluna `sku`, migração 20261230000001).
+   * Opcional: `null`/ausente = não informado (ver `lib/productCodes.ts`).
+   */
+  sku?: string | null;
+  /**
+   * Código de barras EAN/GTIN do produto (coluna `barcode`, migração
+   * 20261230000001). Opcional: `null`/ausente = não informado. Lido pela busca
+   * do PDV (`lib/productSearch.ts`) quando o lojista bipa o leitor.
+   */
+  barcode?: string | null;
   /** Ordem de exibição (tolerante a nulo; ver `lib/menuOrder.ts`). */
   position: number | null;
   /** Alias alternativo de ordenação, quando a base usa `sort_order`. */
@@ -976,6 +1007,16 @@ export interface StorefrontInfo {
   id: string;
   /** Slug público (URL: `/?slug=xxx`). Pode ser null em bases legadas. */
   slug: string | null;
+  /**
+   * Ramo de atuação da loja (coluna `business_segment`, migração
+   * 20261230000001): `food_service` (Alimentação, padrão) ou `retail` (Outros
+   * ramos). O `GET /api/menu` já entrega o valor normalizado
+   * (`normalizeBusinessSegment`); a vitrine deriva o perfil com
+   * `getBusinessProfile(menu.establishment)` (`lib/businessProfile.ts`) para
+   * trocar rótulos ("Cardápio" × "Catálogo") e o texto de ajuda das
+   * observações.
+   */
+  business_segment?: BusinessSegment;
   name: string;
   description: string | null;
   banner_url: string | null;

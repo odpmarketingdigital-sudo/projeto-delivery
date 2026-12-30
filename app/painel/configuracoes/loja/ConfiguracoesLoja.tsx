@@ -9,6 +9,12 @@ import {
 } from "react";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import {
+  BUSINESS_SEGMENT_OPTIONS,
+  DEFAULT_BUSINESS_PROFILE,
+  normalizeBusinessSegment,
+  type BusinessSegment,
+} from "@/lib/businessProfile";
 import type { Establishment } from "@/lib/types";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsEstablishmentSelect } from "../components/SettingsEstablishmentSelect";
@@ -73,6 +79,8 @@ interface LojaDraft {
   establishmentId: string;
   name: string | null;
   description: string | null;
+  /** Ramo de atuação (nicho) escolhido no seletor de cards. */
+  business_segment: BusinessSegment | null;
 }
 
 export function ConfiguracoesLoja() {
@@ -157,28 +165,46 @@ export function ConfiguracoesLoja() {
     draft && draft.establishmentId === selectedId ? draft : null;
   const savedName = establishment?.name ?? "";
   const savedDescription = establishment?.description ?? "";
+  // Nicho: base sem a coluna (ou com valor desconhecido) cai em `food_service`
+  // — o mesmo fallback seguro usado pelo painel e pela vitrine.
+  const savedSegment = normalizeBusinessSegment(
+    establishment?.business_segment
+  );
   const nameValue = activeDraft?.name ?? savedName;
   const descriptionValue = activeDraft?.description ?? savedDescription;
+  const segmentValue = activeDraft?.business_segment ?? savedSegment;
 
   const nameDirty =
     activeDraft?.name != null && activeDraft.name !== savedName;
   const descriptionDirty =
     activeDraft?.description != null &&
     activeDraft.description !== savedDescription;
+  const segmentDirty =
+    activeDraft?.business_segment != null &&
+    activeDraft.business_segment !== savedSegment;
   // Imagens já enviadas ao Storage também contam como alteração pendente: elas
   // só viram URL pública no banco depois do "Salvar alterações".
-  const isDirty = nameDirty || descriptionDirty || hasStored;
+  const isDirty = nameDirty || descriptionDirty || segmentDirty || hasStored;
 
   useUnsavedChangesGuard(isDirty);
 
   /** Atualiza o rascunho de texto e limpa os avisos da barra de salvar. */
-  const updateDraft = (patch: { name?: string; description?: string }) => {
+  const updateDraft = (patch: {
+    name?: string;
+    description?: string;
+    business_segment?: BusinessSegment;
+  }) => {
     if (!selectedId) return;
     setDraft((prev) => {
       const base: LojaDraft =
         prev && prev.establishmentId === selectedId
           ? prev
-          : { establishmentId: selectedId, name: null, description: null };
+          : {
+              establishmentId: selectedId,
+              name: null,
+              description: null,
+              business_segment: null,
+            };
       return { ...base, ...patch };
     });
     setSaveError(null);
@@ -211,6 +237,7 @@ export function ConfiguracoesLoja() {
         establishment_id: string;
         name: string;
         description: string;
+        business_segment?: BusinessSegment;
         logo_url?: string;
         banner_url?: string;
       } = {
@@ -218,6 +245,9 @@ export function ConfiguracoesLoja() {
         name,
         description: descriptionValue.trim(),
       };
+      // O nicho só é enviado quando o lojista o alterou — assim o PUT segue
+      // válido em bases que ainda não têm a coluna `business_segment`.
+      if (segmentDirty) body.business_segment = segmentValue;
       if (logo.status === "stored" && logo.url) body.logo_url = logo.url;
       if (banner.status === "stored" && banner.url) body.banner_url = banner.url;
 
@@ -247,17 +277,22 @@ export function ConfiguracoesLoja() {
       if (logo.status === "stored") clearField("logo_url");
       if (banner.status === "stored") clearField("banner_url");
 
-      // A descrição pode não ter sido gravada (base sem a coluna `description`
-      // → a API devolve `warning` e omite o campo). Nesse caso mantém o texto
+      // A descrição e o ramo podem não ter sido gravados (base sem a coluna →
+      // a API devolve `warning` e omite o campo). Nesse caso mantém o que foi
       // digitado e só descarta o rascunho do nome.
       const descriptionPersisted = saved?.description !== undefined;
+      // O ramo só vai no PUT quando mudou; se não foi enviado, não há o que
+      // "não persistir" — o rascunho pode ser descartado normalmente.
+      const segmentPersisted =
+        !segmentDirty || saved?.business_segment !== undefined;
       setDraft(
-        descriptionPersisted
+        descriptionPersisted && segmentPersisted
           ? null
           : {
               establishmentId: selectedId,
               name: null,
-              description: descriptionValue,
+              description: descriptionPersisted ? null : descriptionValue,
+              business_segment: segmentPersisted ? null : segmentValue,
             }
       );
 
@@ -280,6 +315,8 @@ export function ConfiguracoesLoja() {
     isDirty,
     logo,
     nameValue,
+    segmentDirty,
+    segmentValue,
     selectedId,
   ]);
 
@@ -429,6 +466,70 @@ export function ConfiguracoesLoja() {
                   </p>
                 </div>
               </div>
+            </SettingsCard>
+
+            {/* Ramo de atuação: define módulos e rótulos do painel/vitrine */}
+            <SettingsCard
+              title="Ramo de atuação"
+              description="O ramo escolhido ajusta o que aparece no painel (mesas, taxa de garçom, meio a meio) e os rótulos do catálogo. Pedidos, PDV, caixa, cupom e WhatsApp funcionam igual em qualquer ramo."
+            >
+              <div
+                id="store-business-segment"
+                role="radiogroup"
+                aria-label="Ramo de atuação"
+                className="grid gap-3 sm:grid-cols-2"
+              >
+                {BUSINESS_SEGMENT_OPTIONS.map((option) => {
+                  const active = segmentValue === option.segment;
+                  return (
+                    <button
+                      key={option.segment}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={isSaving}
+                      onClick={() =>
+                        updateDraft({ business_segment: option.segment })
+                      }
+                      className={`rounded-xl border p-3.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 disabled:cursor-not-allowed disabled:opacity-70 ${
+                        active
+                          ? "border-amber-400 bg-amber-50/70 ring-1 ring-amber-400"
+                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-900">
+                          {option.label}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                            active
+                              ? "border-amber-500 bg-amber-500"
+                              : "border-slate-300 bg-white"
+                          }`}
+                        >
+                          {active && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                          )}
+                        </span>
+                      </span>
+                      <span className="mt-1 block text-xs leading-relaxed text-slate-600">
+                        {option.description}
+                      </span>
+                      <span className="mt-2 block text-[11px] leading-relaxed text-slate-500">
+                        {option.examples.join(" · ")}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                Nada é bloqueado ao trocar de ramo: itens e pedidos continuam
+                intactos. Lojas sem ramo definido seguem no perfil padrão (
+                {DEFAULT_BUSINESS_PROFILE.label}) — o fallback é automático e
+                seguro.
+              </p>
             </SettingsCard>
 
             {/* Identidade visual: logo e banner otimizados no navegador */}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { BusinessSegment } from "@/lib/businessProfile";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 
@@ -16,6 +17,12 @@ export interface EstablishmentOption {
    * slug precisa ser cadastrado em Configurações.
    */
   slug?: string | null;
+  /**
+   * Ramo de atuação da loja (`business_segment`, migração 20261230000001).
+   * Ausente em bases antigas — leia sempre com `getBusinessProfile(...)` de
+   * `lib/businessProfile.ts` (fallback = `food_service`).
+   */
+  business_segment?: BusinessSegment | null;
 }
 
 interface UseEstablishmentResult {
@@ -62,16 +69,27 @@ export function useEstablishment(): UseEstablishmentResult {
   const load = useCallback(async () => {
     /**
      * O `slug` (migração 20261110000006) é usado pelo QR Code das mesas
-     * (`/<slug>?mesa=CODIGO`). Em bases antigas a coluna pode não existir: nesse
-     * caso a lista volta sem o slug em vez de derrubar o seletor do painel.
+     * (`/<slug>?mesa=CODIGO`) e o `business_segment` (migração 20261230000001)
+     * define os módulos/rótulos do painel (`getBusinessProfile`). Em bases
+     * antigas as colunas podem não existir: nesse caso a lista volta sem elas em
+     * vez de derrubar o seletor do painel.
      */
     const first = await supabase
       .from("establishments")
-      .select("id, name, slug")
+      .select("id, name, slug, business_segment")
       .order("name", { ascending: true });
 
     let data: unknown = first.data;
     let queryError: { message?: string } | null = first.error;
+
+    if (queryError && /business_segment/i.test(queryError.message ?? "")) {
+      const fallback = await supabase
+        .from("establishments")
+        .select("id, name, slug")
+        .order("name", { ascending: true });
+      data = fallback.data;
+      queryError = fallback.error;
+    }
 
     if (queryError && /slug/i.test(queryError.message ?? "")) {
       const fallback = await supabase

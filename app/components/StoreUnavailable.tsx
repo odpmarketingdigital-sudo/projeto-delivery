@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { DEFAULT_BUSINESS_PROFILE } from "@/lib/businessProfile";
 
 /**
  * Tela pública de estabelecimento indisponível.
@@ -13,14 +14,25 @@ import Link from "next/link";
  *
  * Identidade visual: mesma base clara da vitrine (`bg-gray-50` + `dark`),
  * acento âmbar/laranja do logo e o wordmark oficial em `public/logotipo.svg`.
+ *
+ * O texto cita o catálogo pelo `catalogLabel` do nicho da loja
+ * ("O cardápio volta ao ar…" × "O catálogo volta ao ar…").
  */
 export function StoreUnavailable({
   storeName,
+  catalogLabel,
 }: {
   /** Nome da loja, quando o cadastro tem um (nunca exibimos slug/e-mail). */
   storeName?: string | null;
+  /**
+   * Rótulo do catálogo do nicho (`getBusinessProfile(...).catalogLabel`).
+   * Omitido = `"Cardápio"` (perfil `food_service`, comportamento anterior).
+   */
+  catalogLabel?: string;
 }) {
   const name = storeName?.trim() || null;
+  const catalog =
+    catalogLabel?.trim() || DEFAULT_BUSINESS_PROFILE.catalogLabel;
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 antialiased dark:bg-gray-950">
@@ -101,7 +113,8 @@ export function StoreUnavailable({
 
           <p className="mx-auto mt-3 max-w-md text-base leading-relaxed text-gray-600 dark:text-gray-400">
             Este estabelecimento está temporariamente indisponível no momento.
-            O cardápio volta ao ar assim que a loja for reativada.
+            O {catalog.toLowerCase()} volta ao ar assim que a loja for
+            reativada.
           </p>
 
           <div className="mt-8 rounded-2xl border border-gray-200 bg-white p-5 text-left shadow-sm dark:border-gray-800 dark:bg-gray-900">
@@ -110,7 +123,7 @@ export function StoreUnavailable({
             </p>
             <p className="mt-1 text-sm leading-relaxed text-gray-600 dark:text-gray-400">
               Entre no painel para conferir a situação da assinatura e colocar
-              o seu cardápio de volta no ar.
+              o seu {catalog.toLowerCase()} de volta no ar.
             </p>
             <Link
               href="/painel/assinatura"

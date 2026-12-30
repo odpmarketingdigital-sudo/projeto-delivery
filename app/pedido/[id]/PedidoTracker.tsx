@@ -24,6 +24,7 @@ import {
 } from "@/app/components/StorefrontBottomNav";
 import { WhatsAppSendHint } from "@/app/components/WhatsAppSendHint";
 import { useIsMounted } from "@/app/components/useIsMounted";
+import { useStorefrontProfile } from "@/app/components/useStorefrontProfile";
 import {
   clearPendingOrderWhatsAppUrl,
   readPendingOrderWhatsAppUrl,
@@ -305,6 +306,13 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
     null
   );
   const [estSlug, setEstSlug] = useState<string | null>(null);
+  /**
+   * Perfil do nicho da loja do pedido (`useStorefrontProfile`): os links e a
+   * aba da barra inferior usam `catalogLabel` ("Cardápio" × "Catálogo").
+   * Enquanto o slug/segmento não chega vale o perfil padrão `food_service`.
+   */
+  const businessProfile = useStorefrontProfile(estSlug);
+  const catalogLabel = businessProfile.catalogLabel;
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [justUpdated, setJustUpdated] = useState(false);
@@ -438,6 +446,8 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
         menuHref={storeHref}
         trackHref={`/pedido/${orderId}`}
         ordersHref={estSlug ? `/${estSlug}/pedidos` : null}
+        catalogLabel={catalogLabel}
+        catalogIcon={businessProfile.catalogIcon}
       />
     </div>
   );
@@ -631,7 +641,7 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
             href={menuHref}
             className="rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white dark:bg-yellow-400 dark:text-gray-950"
           >
-            Voltar ao cardápio
+            Voltar ao {catalogLabel.toLowerCase()}
           </Link>
         </div>
         {bottomNav}
@@ -726,10 +736,13 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
            * Stepper de 4 etapas: verde até a etapa atual, cinza nas futuras.
            * Acompanha o status ao vivo do tracker (polling de 10s e, quando a
            * tabela `orders` está publicada no Realtime, eventos em tempo real).
+           * O rótulo da 2ª etapa vem do nicho da loja ("Em preparo" ×
+           * "Em separação").
            */}
           <OrderProgressStepper
             status={order.status}
             deliveryType={deliveryType}
+            preparingLabel={businessProfile.preparingLabel}
           />
           {/*
            * Confirmação de recebimento pelo cliente: encerra o ciclo do pedido
@@ -992,7 +1005,7 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
             href={menuHref}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 dark:border-gray-700 dark:bg-transparent dark:text-gray-200 dark:hover:bg-gray-800"
           >
-            Voltar ao cardápio
+            Voltar ao {catalogLabel.toLowerCase()}
           </Link>
         </div>
       </main>

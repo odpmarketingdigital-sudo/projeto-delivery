@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import Storefront from "../components/Storefront";
 import { StoreUnavailable } from "../components/StoreUnavailable";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import { resolvePublicStore } from "@/lib/storeAvailability";
 
 /**
@@ -66,9 +67,13 @@ export async function generateMetadata({
     };
   }
 
+  // Título/descrição seguem o rótulo do nicho da loja ("Cardápio" × "Catálogo").
+  const profile = getBusinessProfile(store.businessSegment);
+  const catalog = profile.catalogLabel.toLowerCase();
+
   return {
-    title: `${store.name} · Cardápio`,
-    description: `Peça online de ${store.name}. Veja o cardápio, monte seu pedido e finalize pelo WhatsApp.`,
+    title: `${store.name} · ${profile.catalogLabel}`,
+    description: `Peça online de ${store.name}. Veja o ${catalog}, monte seu pedido e finalize pelo WhatsApp.`,
   };
 }
 
@@ -82,7 +87,12 @@ export default async function SlugStorefrontPage({ params }: PageProps) {
 
   // Loja desativada (manual ou por cancelamento da assinatura): sem cardápio.
   if (store.state === "offline") {
-    return <StoreUnavailable storeName={store.name} />;
+    return (
+      <StoreUnavailable
+        storeName={store.name}
+        catalogLabel={getBusinessProfile(store.businessSegment).catalogLabel}
+      />
+    );
   }
 
   return <Storefront slug={slug} />;

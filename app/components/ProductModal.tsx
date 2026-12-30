@@ -1,6 +1,10 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { useCart } from "@/context/CartContext";
+import {
+  DEFAULT_BUSINESS_PROFILE,
+  type BusinessProfile,
+} from "@/lib/businessProfile";
 import type { Product, ProductOption } from "@/lib/types";
 import { isPriceOnRequest } from "@/lib/catalogOrder";
 import { getProductImageUrl } from "@/lib/products/productImage";
@@ -46,6 +50,17 @@ interface ProductModalProps {
    * disponível para usos que precisem abrir o modal já com um valor.
    */
   initialQuantity?: number;
+  /**
+   * Perfil do nicho da loja (`getBusinessProfile(establishment)`):
+   *  - `observationPlaceholder` → texto de ajuda do campo de observação;
+   *  - `catalogLabel` → aria-label do botão de voltar e texto do aviso de
+   *    meio a meio ("…outro item do cardápio");
+   *  - `showHalfAndHalf` → em "Outros ramos" o fluxo de 2 sabores não aparece,
+   *    mesmo que o produto tenha `allow_half_half` marcado no cadastro.
+   *
+   * Omitido = perfil padrão (`food_service`), com os textos de antes.
+   */
+  businessProfile?: BusinessProfile;
 }
 const formatBRL = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 
@@ -79,11 +94,18 @@ export function ProductModal({
   onClose,
   initialQuantity,
   halfHalfOptions,
+  businessProfile = DEFAULT_BUSINESS_PROFILE,
 }: ProductModalProps) {
   const { addCustomItem } = useCart();
   const groups = useMemo(() => product?.option_groups ?? [], [product]);
   const flavorOptions = useMemo(() => halfHalfOptions ?? [], [halfHalfOptions]);
-  const allowHalfHalf = product?.allow_half_half === true;
+  /**
+   * Meio a meio só existe quando o produto aceita E o ramo da loja permite
+   * (`showHalfAndHalf`) — em "Outros ramos" o fluxo de 2 sabores nunca aparece.
+   */
+  const allowHalfHalf =
+    product?.allow_half_half === true && businessProfile.showHalfAndHalf;
+  const catalogLabel = businessProfile.catalogLabel;
 
   // Estoque controlado define o teto do seletor de quantidade. Sem controle de
   // estoque, vale o limite padrão da unidade (99 em `un`/`kg`/`l`).
@@ -267,7 +289,7 @@ export function ProductModal({
             className="absolute inset-0 h-full w-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
-          <button type="button" onClick={onClose} aria-label="Voltar para o cardápio" className="absolute left-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-lg font-bold text-white backdrop-blur transition hover:bg-black/70 focus:outline-none focus:ring-2 focus:ring-white/60">
+          <button type="button" onClick={onClose} aria-label={`Voltar para o ${catalogLabel.toLowerCase()}`} className="absolute left-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-lg font-bold text-white backdrop-blur transition hover:bg-black/70 focus:outline-none focus:ring-2 focus:ring-white/60">
             <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
             </svg>
@@ -440,8 +462,8 @@ export function ProductModal({
               {flavorOptions.length === 0 ? (
                 <p className="rounded-lg bg-amber-100 px-2.5 py-1.5 text-xs font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
                   Nenhum outro sabor desta categoria está habilitado para meio a
-                  meio. Escolha &quot;1 Sabor (Inteira)&quot; ou outro item do
-                  cardápio.
+                  meio. Escolha &quot;1 Sabor (Inteira)&quot; ou outro item do{" "}
+                  {catalogLabel.toLowerCase()}.
                 </p>
               ) : (
                 <div className="flex flex-col gap-1.5">
@@ -592,7 +614,7 @@ export function ProductModal({
           })}
           <div className="mt-4">
             <label htmlFor="notes" className="mb-1.5 block text-sm font-bold dark:text-white">Observações <span className="font-normal text-gray-400">(opcional)</span></label>
-            <textarea id="notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={300} placeholder="Ex: Sem cebola, molho à parte..." className="w-full resize-none rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-gray-900 focus:outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white" />
+            <textarea id="notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={300} placeholder={businessProfile.observationPlaceholder} className="w-full resize-none rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-gray-900 focus:outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white" />
           </div>
           {/* Seletor de quantidade: [-] [campo editável] [+] */}
           <div className="mt-4 rounded-2xl bg-gray-100 p-3 dark:bg-gray-800">

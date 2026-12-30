@@ -16,6 +16,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { AuthUser } from "@/context/AuthContext";
 import { LogoutButton } from "@/app/components/LogoutButton";
+import {
+  DEFAULT_BUSINESS_PROFILE,
+  getBusinessProfile,
+  type BusinessProfile,
+  type BusinessSegment,
+} from "@/lib/businessProfile";
 import { firstAllowedRoute } from "@/lib/permissions";
 import { WAITER_HOME_PATH } from "@/lib/waiterMode";
 import { SidebarGroup } from "./SidebarGroup";
@@ -26,6 +32,7 @@ import {
   STORE_FOOTER_NAV,
   STORE_NAV,
   WAITER_NAV,
+  applyBusinessProfileToNav,
   isNavNodeActive,
   isStoreNavItemVisible,
   resolvePanelPage,
@@ -78,18 +85,20 @@ const EMPTY_MEMBER_PERMISSIONS: readonly string[] = [];
  * colapsáveis) vive em `panelNav.tsx` (`STORE_NAV`, `SAAS_NAV`, `WAITER_NAV`).
  * Este arquivo só percorre `NavNode[]` e delega os grupos ao <SidebarGroup>,
  * então incluir/remover telas é editar apenas a configuração:
- *  - admin de loja → Dashboard, Cardápio, grupos "Operação" (Pedidos recebidos,
- *    Mesas, PDV), "Clientes e Marketing" e "Configurações" (seções de
- *    `/painel/configuracoes/*` + Integrações) e, fixa no rodapé, Assinatura;
+ *  - admin de loja → Dashboard, Cardápio/Catálogo, grupos "Operação" (Pedidos
+ *    recebidos, Mesas, PDV), "Clientes e Marketing" e "Configurações" (seções
+ *    de `/painel/configuracoes/*` + Integrações) e, fixa no rodapé, Assinatura;
  *  - super_admin → Dashboard SaaS, Assinantes, Cupons de Assinatura,
  *    Atendente IA (configuração global) e Preço do Plano (o super admin não
  *    opera loja);
  *  - modo garçom → Mesas e "Sair do modo garçom".
  *
- * O item de menu "Cardápio" continua apontando para `/painel/produtos` (rota,
- * `PanelPage` e links existentes são preservados); apenas o rótulo visível
- * mudou, alinhado ao nome usado nas telas (`Cardápio do Estabelecimento`) sem
- * quebrar URLs, favoritos ou deep links já divulgados.
+ * **Nicho da loja** (`businessSegment` → `getBusinessProfile`): o menu da loja
+ * passa por `applyBusinessProfileToNav` antes das permissões — o item "Mesas"
+ * só aparece quando `showTables` está ativo (ou seja, some em "Outros ramos") e
+ * o item de `/painel/produtos` usa `catalogLabel` ("Cardápio" × "Catálogo").
+ * A rota `/painel/mesas` continua existindo (com aviso discreto na tela) e
+ * nenhuma URL, favorito ou deep link muda.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -254,17 +263,27 @@ interface PanelShellContextValue {
   isSidebarOpen: boolean;
   openSidebar: () => void;
   closeSidebar: () => void;
+  /**
+   * Perfil do nicho da loja ativa (`getBusinessProfile(businessSegment)`):
+   * rótulos e módulos visíveis. O `<AdminHeader>` consome para trocar o CTA
+   * "Ver Meu Cardápio" × "Ver catálogo" sem repetir a consulta.
+   */
+  businessProfile: BusinessProfile;
 }
 
 const PanelShellContext = createContext<PanelShellContextValue | null>(null);
 
-/** Acesso ao drawer da sidebar (usado pelo <AdminHeader>). */
+/**
+ * Acesso ao drawer da sidebar e ao perfil do nicho (usado pelo <AdminHeader>).
+ * Fora do `<PanelShell>` devolve o perfil padrão (`food_service`).
+ */
 export function usePanelShell(): PanelShellContextValue {
   return (
     useContext(PanelShellContext) ?? {
       isSidebarOpen: false,
       openSidebar: () => {},
       closeSidebar: () => {},
+      businessProfile: DEFAULT_BUSINESS_PROFILE,
     }
   );
 }
@@ -421,6 +440,7 @@ function SidebarBody({
   currentUser,
   isSuperAdmin,
   isWaiterMode = false,
+  businessProfile = DEFAULT_BUSINESS_PROFILE,
   onNavigate,
   onClose,
   isCollapsed = false,
@@ -430,6 +450,11 @@ function SidebarBody({
   isSuperAdmin: boolean;
   /** Aparelho em modo garçom: menu reduzido ao salão + saída do modo. */
   isWaiterMode?: boolean;
+  /**
+   * Perfil do nicho da loja ativa: define o rótulo de "Cardápio" × "Catálogo"
+   * e esconde módulos desligados (`showTables` → item "Mesas").
+   */
+  businessProfile?: BusinessProfile;
   onNavigate?: () => void;
   onClose?: () => void;
   /** Modo compacto do desktop: somente ícones, com tooltip em cada item. */
@@ -460,9 +485,11 @@ function SidebarBody({
   /**
    * Menu do modo atual: garçom e super admin são listas planas (`WAITER_NAV`,
    * `SAAS_NAV`); a loja usa `STORE_NAV` (com grupos colapsáveis) mais
-   * `STORE_FOOTER_NAV` (Assinatura, fixa no rodapé). `resolveVisibleNav`
-   * aplica `isStoreNavItemVisible` (permissões do membro) e descarta os grupos
-   * que ficariam vazios.
+   * `STORE_FOOTER_NAV` (Assinatura, fixa no rodapé). Primeiro o menu é
+   * ajustado ao perfil do nicho (`applyBusinessProfileToNav`: esconde "Mesas"
+   * fora de Alimentação e troca "Cardápio" × "Catálogo"); depois
+   * `resolveVisibleNav` aplica `isStoreNavItemVisible` (permissões do membro)
+   * e descarta os grupos que ficariam vazios.
    */
   const { navNodes, footerItems } = useMemo<{
     navNodes: NavNode[];
@@ -472,11 +499,12 @@ function SidebarBody({
     if (isSuperAdmin) return { navNodes: SAAS_NAV, footerItems: [] };
     const isVisible = (item: NavItem) =>
       isStoreNavItemVisible(item, memberPermissions);
+    const storeNav = applyBusinessProfileToNav(STORE_NAV, businessProfile);
     return {
-      navNodes: resolveVisibleNav(STORE_NAV, isVisible),
+      navNodes: resolveVisibleNav(storeNav, isVisible),
       footerItems: STORE_FOOTER_NAV.filter(isVisible),
     };
-  }, [isWaiterMode, isSuperAdmin, memberPermissions]);
+  }, [isWaiterMode, isSuperAdmin, memberPermissions, businessProfile]);
 
   /** Grupos abertos/fechados manualmente pelo usuário (localStorage). */
   const sidebarGroups = useSyncExternalStore(
@@ -882,17 +910,30 @@ export function PanelShell({
   currentUser,
   isSuperAdmin,
   isWaiterMode = false,
+  businessSegment,
   children,
 }: {
   currentUser: AuthUser;
   isSuperAdmin: boolean;
   /** Aparelho em modo garçom: menu lateral reduzido ao salão. */
   isWaiterMode?: boolean;
+  /**
+   * Ramo de atuação da loja ativa (`establishments.business_segment`, vindo do
+   * `<SubscriptionProvider>`). Ausente = `food_service` (padrão e
+   * retrocompatível).
+   */
+  businessSegment?: BusinessSegment;
   children: ReactNode;
 }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const openSidebar = useCallback(() => setIsSidebarOpen(true), []);
   const closeSidebar = useCallback(() => setIsSidebarOpen(false), []);
+
+  /** Perfil do nicho: rótulos do menu/cabeçalho e módulos visíveis. */
+  const businessProfile = useMemo(
+    () => getBusinessProfile(businessSegment),
+    [businessSegment]
+  );
 
   // Desktop: largura da sidebar (expandida/recolhida), persistida no navegador.
   const isSidebarCollapsed = useSyncExternalStore(
@@ -917,8 +958,8 @@ export function PanelShell({
   }, [isSidebarOpen]);
 
   const contextValue = useMemo(
-    () => ({ isSidebarOpen, openSidebar, closeSidebar }),
-    [isSidebarOpen, openSidebar, closeSidebar]
+    () => ({ isSidebarOpen, openSidebar, closeSidebar, businessProfile }),
+    [isSidebarOpen, openSidebar, closeSidebar, businessProfile]
   );
 
   return (
@@ -935,6 +976,7 @@ export function PanelShell({
             currentUser={currentUser}
             isSuperAdmin={isSuperAdmin}
             isWaiterMode={isWaiterMode}
+            businessProfile={businessProfile}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapsed={toggleSidebarCollapsed}
           />
@@ -958,6 +1000,7 @@ export function PanelShell({
                 currentUser={currentUser}
                 isSuperAdmin={isSuperAdmin}
                 isWaiterMode={isWaiterMode}
+                businessProfile={businessProfile}
                 onNavigate={closeSidebar}
                 onClose={closeSidebar}
               />

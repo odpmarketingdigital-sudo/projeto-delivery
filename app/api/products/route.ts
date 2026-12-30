@@ -15,12 +15,24 @@ import type {
   MenuProduct,
 } from "@/lib/types";
 import { normalizeProductUnit, readProductUnit } from "@/lib/units";
+import {
+  normalizeBarcode,
+  normalizeSku,
+  readBarcode,
+  readSku,
+} from "@/lib/productCodes";
 
 /** Linha crua de `products` como vem do PostgREST (price pode ser string). */
-type ProductRow = Omit<MenuProduct, "price" | "category_name" | "unit_type"> & {
+type ProductRow = Omit<
+  MenuProduct,
+  "price" | "category_name" | "unit_type" | "sku" | "barcode"
+> & {
   price: number | string;
   /** Unidade de medida (migração 20261227000001); ausente em bases antigas. */
   unit_type?: string | null;
+  /** SKU/código de barras (migração 20261230000001); ausentes em bases antigas. */
+  sku?: string | null;
+  barcode?: string | null;
   sort_order?: number | null;
   /** Join opcional: `categories ( name )` quando usado no select. */
   categories?: { name?: string | null } | null;
@@ -35,8 +47,33 @@ function mapProduct(row: ProductRow): MenuProduct {
     price: Number(row.price) || 0,
     // Produto sem a coluna (base antiga) ou com valor desconhecido vira `un`.
     unit_type: normalizeProductUnit(unit_type),
+    // Códigos opcionais: vazio/ausente na base vira `null`.
+    sku: normalizeSku(row.sku),
+    barcode: normalizeBarcode(row.barcode),
   };
 }
+
+/**
+ * A coluna `sku`/`barcode` ainda não existe na base (migração
+ * 20261230000001 pendente)? Nesse caso o produto é salvo sem os códigos e a
+ * resposta traz um `warning` — o cadastro nunca quebra por migração pendente.
+ */
+function isMissingProductCodeColumn(
+  error: { message?: string | null } | null
+): boolean {
+  const message = error?.message ?? "";
+  return (
+    /(sku|barcode)/i.test(message) &&
+    (/does not exist/i.test(message) || /could not find/i.test(message))
+  );
+}
+
+/** Aviso devolvido quando os códigos não puderam ser gravados. */
+const PRODUCT_CODE_MIGRATION_WARNING =
+  "O SKU/código de barras ainda não foi gravado: as colunas `sku` e `barcode` " +
+  "não existem em products. Execute a migração " +
+  "20261230000001_add_business_segment_and_product_codes.sql no SQL Editor do " +
+  "Supabase.";
 
 /**
  * Próxima ordem de ordenação (maior valor atual + 1).
@@ -217,6 +254,10 @@ export async function POST(request: Request) {
     allow_half_half?: boolean;
     /** Unidade de medida: un (padrão) | kg | g | l | ml. */
     unit_type?: string;
+    /** Código interno/SKU (opcional, migração 20261230000001). */
+    sku?: string | null;
+    /** Código de barras EAN/GTIN (opcional, migração 20261230000001). */
+    barcode?: string | null;
     sort_order?: number | string;
   };
   try {
@@ -286,6 +327,17 @@ export async function POST(request: Request) {
     );
   }
 
+  // SKU e código de barras (migração 20261230000001) — opcionais. Vazio limpa
+  // (não grava nada); valor acima do limite ou não-texto é recusado com 400.
+  const sku = readSku(body.sku);
+  if (!sku.ok) {
+    return NextResponse.json({ error: sku.error }, { status: 400 });
+  }
+  const barcode = readBarcode(body.barcode);
+  if (!barcode.ok) {
+    return NextResponse.json({ error: barcode.error }, { status: 400 });
+  }
+
   const adminClient = createAdminClient();
 
   const categoryId = body.category_id?.trim() || null;
@@ -321,26 +373,47 @@ export async function POST(request: Request) {
     ? explicitOrder
     : await nextSortOrder(establishmentId);
 
-  const { data: created, error } = await adminClient
+  const insertPayload: Record<string, unknown> = {
+    establishment_id: establishmentId,
+    category_id: categoryId,
+    name,
+    description: body.description?.trim() ?? "",
+    price,
+    // Sem foto = string vazia (a coluna é `not null default ''`). A
+    // ilustração padrão é resolvida só na leitura, nunca gravada aqui.
+    image_url: body.image_url?.trim() ?? "",
+    is_active: body.is_active ?? true,
+    track_stock: trackStock,
+    stock_quantity: trackStock ? stockQuantity : 0,
+    allow_half_half: body.allow_half_half === true,
+    unit_type: unitType,
+    sort_order,
+  };
+  // Códigos opcionais: só entram no INSERT quando informados (bases sem a
+  // migração 20261230000001 continuam criando produtos normalmente).
+  if (sku.value !== null) insertPayload.sku = sku.value;
+  if (barcode.value !== null) insertPayload.barcode = barcode.value;
+
+  let { data: created, error } = await adminClient
     .from("products")
-    .insert({
-      establishment_id: establishmentId,
-      category_id: categoryId,
-      name,
-      description: body.description?.trim() ?? "",
-      price,
-      // Sem foto = string vazia (a coluna é `not null default ''`). A
-      // ilustração padrão é resolvida só na leitura, nunca gravada aqui.
-      image_url: body.image_url?.trim() ?? "",
-      is_active: body.is_active ?? true,
-      track_stock: trackStock,
-      stock_quantity: trackStock ? stockQuantity : 0,
-      allow_half_half: body.allow_half_half === true,
-      unit_type: unitType,
-      sort_order,
-    })
+    .insert(insertPayload)
     .select("*, categories ( name )")
     .single();
+
+  let warning: string | null = null;
+  if (error && isMissingProductCodeColumn(error)) {
+    const withoutCodes: Record<string, unknown> = { ...insertPayload };
+    delete withoutCodes.sku;
+    delete withoutCodes.barcode;
+    const retry = await adminClient
+      .from("products")
+      .insert(withoutCodes)
+      .select("*, categories ( name )")
+      .single();
+    created = retry.data;
+    error = retry.error;
+    warning = PRODUCT_CODE_MIGRATION_WARNING;
+  }
 
   if (error || !created) {
     return NextResponse.json(
@@ -350,7 +423,10 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json(
-    { product: mapProduct(created as ProductRow) },
+    {
+      product: mapProduct(created as ProductRow),
+      ...(warning ? { warning } : {}),
+    },
     { status: 201 }
   );
 }
@@ -376,6 +452,10 @@ export async function PUT(request: Request) {
     allow_half_half?: boolean;
     /** Unidade de medida: un (padrão) | kg | g | l | ml. */
     unit_type?: string;
+    /** Código interno/SKU (opcional, migração 20261230000001). */
+    sku?: string | null;
+    /** Código de barras EAN/GTIN (opcional, migração 20261230000001). */
+    barcode?: string | null;
     sort_order?: number | string;
   };
   try {
@@ -519,6 +599,22 @@ export async function PUT(request: Request) {
     }
     patch.unit_type = unitType;
   }
+  // SKU e código de barras (migração 20261230000001) — opcionais. Vazio grava
+  // `null` (limpa o campo); valor acima do limite ou não-texto é recusado.
+  if (body.sku !== undefined) {
+    const sku = readSku(body.sku);
+    if (!sku.ok) {
+      return NextResponse.json({ error: sku.error }, { status: 400 });
+    }
+    patch.sku = sku.value;
+  }
+  if (body.barcode !== undefined) {
+    const barcode = readBarcode(body.barcode);
+    if (!barcode.ok) {
+      return NextResponse.json({ error: barcode.error }, { status: 400 });
+    }
+    patch.barcode = barcode.value;
+  }
   // Desativar o controle de estoque zera a quantidade (estoque ilimitado).
   if (patch.track_stock === false) {
     patch.stock_quantity = 0;
@@ -541,12 +637,32 @@ export async function PUT(request: Request) {
     );
   }
 
-  const { data: updated, error: updateError } = await adminClient
+  let { data: updated, error: updateError } = await adminClient
     .from("products")
     .update(patch)
     .eq("id", id)
     .select("*, categories ( name )")
     .single();
+
+  // Base sem as colunas `sku`/`barcode` (migração 20261230000001 pendente):
+  // salva o restante e avisa, como nas demais colunas novas.
+  let warning: string | null = null;
+  if (updateError && isMissingProductCodeColumn(updateError)) {
+    const withoutCodes: Record<string, unknown> = { ...patch };
+    delete withoutCodes.sku;
+    delete withoutCodes.barcode;
+    if (Object.keys(withoutCodes).length > 0) {
+      const retry = await adminClient
+        .from("products")
+        .update(withoutCodes)
+        .eq("id", id)
+        .select("*, categories ( name )")
+        .single();
+      updated = retry.data;
+      updateError = retry.error;
+      warning = PRODUCT_CODE_MIGRATION_WARNING;
+    }
+  }
 
   if (updateError || !updated) {
     return NextResponse.json(
@@ -577,7 +693,10 @@ export async function PUT(request: Request) {
   }
 
   return NextResponse.json(
-    { product: mapProduct(updated as ProductRow) },
+    {
+      product: mapProduct(updated as ProductRow),
+      ...(warning ? { warning } : {}),
+    },
     { status: 200 }
   );
 }

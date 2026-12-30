@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { AdminHeader } from "@/app/painel/components/AdminHeader";
 import { useEstablishment } from "@/app/painel/produtos/useEstablishment";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import {
   paymentMethodLabel,
   type InStorePaymentMethod,
@@ -270,6 +272,22 @@ export function PainelMesas({
   const establishmentSlug = useMemo(
     () =>
       establishments.find((est) => est.id === selectedId)?.slug?.trim() || null,
+    [establishments, selectedId]
+  );
+
+  /**
+   * Perfil do ramo da loja selecionada (`lib/businessProfile.ts`):
+   *  - `showHalfAndHalf` → meio a meio no lançamento de pedido do salão;
+   *  - `showTables` → em "Outros ramos" o módulo Mesas não existe (o item some
+   *    do menu); a rota continua válida e mostra um aviso discreto, sem quebrar
+   *    deep-links antigos nem travar a tela;
+   *  - `observationPlaceholder` → texto de ajuda do campo de observação do item.
+   */
+  const businessProfile = useMemo(
+    () =>
+      getBusinessProfile(
+        establishments.find((est) => est.id === selectedId) ?? null
+      ),
     [establishments, selectedId]
   );
 
@@ -571,6 +589,29 @@ export function PainelMesas({
       <AdminHeader establishmentId={selectedId} isSuperAdmin={isSuperAdmin} />
 
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 overflow-x-hidden p-4 sm:p-6 lg:p-8">
+        {/* Ramo sem salão (ex.: petshop, distribuidora): o item "Mesas" já não
+            aparece no menu — quem chega aqui por link salvo recebe um aviso
+            discreto, sem travar a tela nem quebrar a rota. */}
+        {!businessProfile.showTables && (
+          <div
+            role="status"
+            className="flex flex-col gap-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p>
+              <strong>Mesas e salão</strong> não faz parte do ramo{" "}
+              <strong>{businessProfile.label}</strong>. Se a sua loja atende no
+              salão, altere o ramo em{" "}
+              <Link
+                href="/painel/configuracoes/loja"
+                className="font-semibold underline underline-offset-2 hover:text-amber-950"
+              >
+                Configurações › Loja
+              </Link>
+              .
+            </p>
+          </div>
+        )}
+
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
@@ -1203,6 +1244,8 @@ export function PainelMesas({
           establishmentId={selectedId}
           channel={orderTarget.channel}
           table={orderTarget.table}
+          showHalfAndHalf={businessProfile.showHalfAndHalf}
+          observationPlaceholder={businessProfile.observationPlaceholder}
           onClose={() => setOrderTarget(null)}
           onCreated={handleOrderCreated}
         />

@@ -2,6 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  DEFAULT_BUSINESS_PROFILE,
+  type CatalogIconName,
+} from "@/lib/businessProfile";
 
 /**
  * Barra de navegação inferior fixa do CLIENTE FINAL (mobile-first).
@@ -9,7 +13,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
  * Reúne, em três abas, todo o caminho pós-venda do cliente:
  *
  *  1. **Cardápio** — cardápio da loja (`/[slug]` ou `/demo`); quando já é a
- *     aba atual, apenas rola a página de volta ao topo;
+ *     aba atual, apenas rola a página de volta ao topo. O rótulo e o ícone
+ *     visíveis vêm do nicho da loja (`catalogLabel`: "Cardápio" × "Catálogo";
+ *     `catalogIcon`: talheres × sacola de compras);
  *  2. **Acompanhar pedido** — rastreio do pedido ativo (`/pedido/[id]`); sem
  *     pedido elegível, explica o motivo em uma faixa temporária;
  *  3. **Meus Pedidos** — histórico do cliente nesta loja (`/[slug]/pedidos`).
@@ -52,13 +58,18 @@ export function scrollPageToTop(): void {
 const NO_ACTIVE_ORDER_HINT =
   "Nenhum pedido em andamento. Assim que você enviar um pedido, o acompanhamento aparece aqui.";
 
-/** Aviso exibido quando o histórico não tem slug público para link. */
-const NO_HISTORY_HINT =
-  "O histórico de pedidos fica disponível na página do cardápio do estabelecimento.";
+/**
+ * Aviso exibido quando o histórico não tem slug público para link.
+ * O nome do catálogo vem do perfil do nicho ("cardápio" × "catálogo").
+ */
+function noHistoryHint(catalogLabel: string): string {
+  return `O histórico de pedidos fica disponível na página do ${catalogLabel.toLowerCase()} do estabelecimento.`;
+}
 
-/** Aviso exibido ao tocar em "Cardápio" sem slug público conhecido. */
-const NO_MENU_HINT =
-  "O cardápio fica disponível na página pública do estabelecimento.";
+/** Aviso exibido ao tocar na aba do catálogo sem slug público conhecido. */
+function noMenuHint(catalogLabel: string): string {
+  return `O ${catalogLabel.toLowerCase()} fica disponível na página pública do estabelecimento.`;
+}
 
 /** Classes comuns às três abas (mesma altura e área de toque confortável). */
 const ITEM_BASE =
@@ -91,6 +102,18 @@ interface StorefrontBottomNavProps {
   ordersHref: string | null;
   /** `true` enquanto a consulta do pedido ativo ainda não resolveu. */
   isTrackLoading?: boolean;
+  /**
+   * Rótulo do catálogo do nicho (`getBusinessProfile(...).catalogLabel`):
+   * "Cardápio" em Alimentação × "Catálogo" em Outros ramos. Omitido = perfil
+   * padrão (`food_service`), mantendo o texto anterior.
+   */
+  catalogLabel?: string;
+  /**
+   * Ícone da aba do catálogo (`getBusinessProfile(...).catalogIcon`): talheres
+   * em Alimentação × sacola de compras em Outros ramos. Omitido = perfil padrão
+   * (`food_service`), mantendo o ícone anterior.
+   */
+  catalogIcon?: CatalogIconName;
 }
 
 /** Aba renderizada na barra. */
@@ -115,7 +138,12 @@ export function StorefrontBottomNav({
   trackHref,
   ordersHref,
   isTrackLoading = false,
+  catalogLabel = DEFAULT_BUSINESS_PROFILE.catalogLabel,
+  catalogIcon = DEFAULT_BUSINESS_PROFILE.catalogIcon,
 }: StorefrontBottomNavProps) {
+  // Rótulo do catálogo do nicho ("Cardápio" × "Catálogo") usado na aba, no
+  // `aria-label` da barra e nos avisos de aba sem destino.
+  const catalog = catalogLabel.trim() || DEFAULT_BUSINESS_PROFILE.catalogLabel;
   // Faixa de aviso das abas sem destino (ex.: sem pedido ativo). O texto some
   // sozinho após alguns segundos — nenhum toque fica "mudo".
   const [hint, setHint] = useState<string | null>(null);
@@ -145,10 +173,11 @@ export function StorefrontBottomNav({
   const items: NavItem[] = [
     {
       tab: "menu",
-      label: "Cardápio",
-      icon: <UtensilsIcon />,
+      label: catalog,
+      // Ícone do nicho: talheres (alimentação) × sacola de compras (outros).
+      icon: catalogIcon === "shopping-bag" ? <ShoppingBagIcon /> : <UtensilsIcon />,
       href: menuHref,
-      unavailableHint: NO_MENU_HINT,
+      unavailableHint: noMenuHint(catalog),
     },
     {
       tab: "track",
@@ -166,7 +195,7 @@ export function StorefrontBottomNav({
       label: "Meus Pedidos",
       icon: <ReceiptIcon />,
       href: ordersHref,
-      unavailableHint: NO_HISTORY_HINT,
+      unavailableHint: noHistoryHint(catalog),
     },
   ];
 
@@ -182,7 +211,7 @@ export function StorefrontBottomNav({
 
   return (
     <nav
-      aria-label="Navegação do cardápio"
+      aria-label={`Navegação do ${catalog.toLowerCase()}`}
       className="border-t border-gray-200/70 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm dark:border-gray-800/80 dark:bg-gray-900/95"
     >
       {hint && (
@@ -269,7 +298,7 @@ export function StorefrontBottomNav({
  * Ícones (traçados do Lucide, inline para não adicionar dependência).
  * ----------------------------------------------------------------------- */
 
-/** Aba "Cardápio": garfo e faca. */
+/** Aba "Cardápio" (Alimentação): garfo e faca. */
 function UtensilsIcon() {
   return (
     <svg
@@ -286,6 +315,27 @@ function UtensilsIcon() {
       <path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" />
       <path d="M7 2v20" />
       <path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7" />
+    </svg>
+  );
+}
+
+/** Aba "Catálogo" (Outros ramos): sacola de compras. */
+function ShoppingBagIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      className="h-5 w-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      viewBox="0 0 24 24"
+    >
+      <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+      <path d="M3 6h18" />
+      <path d="M16 10a4 4 0 0 1-8 0" />
     </svg>
   );
 }

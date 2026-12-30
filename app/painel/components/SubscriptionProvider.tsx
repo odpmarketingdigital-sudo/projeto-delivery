@@ -12,6 +12,11 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { createClient } from "@/lib/supabase/client";
 import {
+  DEFAULT_BUSINESS_SEGMENT,
+  normalizeBusinessSegment,
+  type BusinessSegment,
+} from "@/lib/businessProfile";
+import {
   getTrialDaysRemaining,
   isBillingCycleId,
   isSubscriptionActive,
@@ -44,6 +49,14 @@ const CYCLE_COLUMNS = `${SUBSCRIPTION_COLUMNS}, subscription_cycle, subscription
  */
 const OVERDUE_COLUMNS = `${CYCLE_COLUMNS}, payment_due_date, payment_invoice_url, overdue_suspended_at`;
 
+/**
+ * Colunas do ramo de atuação (migração 20261230000001): alimentam o perfil do
+ * nicho (`getBusinessProfile`) do menu lateral, do cabeçalho e das telas do
+ * painel. É o primeiro degrau do recuo — base sem a coluna cai em
+ * `OVERDUE_COLUMNS` e o perfil fica no padrão (`food_service`).
+ */
+const BUSINESS_COLUMNS = `${OVERDUE_COLUMNS}, business_segment`;
+
 /** Colunas mínimas usadas quando a migração de assinaturas ainda não rodou. */
 const LEGACY_COLUMNS = "id, name";
 
@@ -52,6 +65,7 @@ const LEGACY_COLUMNS = "id, name";
  * mínimo aceitável (base legada, sem nenhuma coluna de assinatura).
  */
 const COLUMN_SETS = [
+  BUSINESS_COLUMNS,
   OVERDUE_COLUMNS,
   CYCLE_COLUMNS,
   SUBSCRIPTION_COLUMNS,
@@ -60,7 +74,7 @@ const COLUMN_SETS = [
 
 /** Erro do PostgREST indicando coluna ausente (migração pendente). */
 const MISSING_COLUMN_PATTERN =
-  /subscription_status|trial_ends_at|plan_id|subscription_cycle|subscription_expires_at|payment_due_date|payment_invoice_url|overdue_suspended_at/i;
+  /subscription_status|trial_ends_at|plan_id|subscription_cycle|subscription_expires_at|payment_due_date|payment_invoice_url|overdue_suspended_at|business_segment/i;
 
 /** Mensagem única para falhas de leitura (exibida na tela de assinatura). */
 const LOAD_ERROR = "Não foi possível carregar a situação da sua assinatura.";
@@ -82,6 +96,12 @@ interface EstablishmentSubscriptionRow {
   payment_invoice_url?: string | null;
   /** Momento da suspensão automática por atraso. */
   overdue_suspended_at?: string | null;
+  /**
+   * Ramo de atuação (migração 20261230000001): `food_service` (Alimentação) ou
+   * `retail` (Outros ramos). Ausente em bases legadas — normalize com
+   * `normalizeBusinessSegment`.
+   */
+  business_segment?: string | null;
 }
 
 /** Situação da assinatura exposta ao painel. */
@@ -89,6 +109,13 @@ export interface PanelSubscription {
   /** Loja usada como referência (null quando nenhuma foi encontrada). */
   establishmentId: string | null;
   establishmentName: string | null;
+  /**
+   * Ramo de atuação da loja de referência (`establishments.business_segment`,
+   * migração 20261230000001), já normalizado. Base sem a coluna (ou sem loja)
+   * cai em `food_service` — o perfil do nicho é derivado com
+   * `getBusinessProfile(businessSegment)` em `lib/businessProfile.ts`.
+   */
+  businessSegment: BusinessSegment;
   status: SubscriptionStatus;
   /** Fim do trial em ISO 8601 (null fora do trial). */
   trialEndsAt: string | null;
@@ -134,6 +161,7 @@ type SubscriptionSnapshot = Omit<PanelSubscription, "isLoading" | "refresh">;
 const EMPTY_SNAPSHOT: SubscriptionSnapshot = {
   establishmentId: null,
   establishmentName: null,
+  businessSegment: DEFAULT_BUSINESS_SEGMENT,
   status: "active",
   trialEndsAt: null,
   planId: null,
@@ -193,6 +221,8 @@ function buildSnapshot(
   return {
     establishmentId: row.id,
     establishmentName: row.name,
+    // Ramo de atuação: ausente/desconhecido cai em `food_service`.
+    businessSegment: normalizeBusinessSegment(row.business_segment),
     status,
     trialEndsAt,
     planId: row.plan_id ?? null,
@@ -253,6 +283,7 @@ function isSameSnapshot(
   return (
     a.establishmentId === b.establishmentId &&
     a.establishmentName === b.establishmentName &&
+    a.businessSegment === b.businessSegment &&
     a.status === b.status &&
     a.trialEndsAt === b.trialEndsAt &&
     a.planId === b.planId &&
@@ -308,9 +339,9 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
 
       /**
        * Leitura com recuo por migração pendente:
-       * cobrança (23) → ciclo (19) → assinatura (12) → base legada.
-       * O último conjunto é o modo legado (`isSchemaPending`), que libera o
-       * acesso em vez de travar o painel.
+       * nicho (20261230000001) → cobrança (23) → ciclo (19) → assinatura (12)
+       * → base legada. O último conjunto é o modo legado (`isSchemaPending`),
+       * que libera o acesso em vez de travar o painel.
        */
       let lastMessage = "";
 

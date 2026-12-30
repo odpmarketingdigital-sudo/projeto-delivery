@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_BUSINESS_PROFILE } from "@/lib/businessProfile";
 import {
   HALF_HALF_FLAVOR_COUNT,
   buildHalfHalfFlavors,
@@ -83,6 +84,20 @@ export interface InStoreProductModalProps {
   addonGroups: MenuAddonGroup[];
   /** Adicionais de todos os produtos (`GET /api/products`). */
   addons: MenuAddon[];
+  /**
+   * Habilita o fluxo de meio a meio (`showHalfAndHalf` do ramo da loja — ver
+   * `getBusinessProfile(establishment)`). Quando `false`, nenhum produto abre
+   * a escolha de 2 sabores, mesmo que a flag esteja marcada no cadastro.
+   * Padrão `true` (comportamento anterior, compatível com os chamadores).
+   */
+  showHalfAndHalf?: boolean;
+  /**
+   * Texto de ajuda do campo de observação do item — vem de
+   * `getBusinessProfile(establishment).observationPlaceholder` (ex.: "Ex: Sem
+   * cebola, molho à parte..." em Alimentação × "Ex: Tamanho, cor ou modelo..."
+   * em Outros ramos). Padrão = o placeholder do perfil `food_service`.
+   */
+  observationPlaceholder?: string;
   onConfirm: (line: InStoreOrderLine) => void;
   onClose: () => void;
 }
@@ -109,6 +124,8 @@ export function InStoreProductModal({
   products,
   addonGroups,
   addons,
+  showHalfAndHalf = true,
+  observationPlaceholder = DEFAULT_BUSINESS_PROFILE.observationPlaceholder,
   onConfirm,
   onClose,
 }: InStoreProductModalProps) {
@@ -145,7 +162,9 @@ export function InStoreProductModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  const allowHalfHalf = product.allow_half_half === true;
+  // Meio a meio só existe quando o ramo da loja permite (`showHalfAndHalf`) e
+  // o produto foi cadastrado com a flag ligada.
+  const allowHalfHalf = showHalfAndHalf && product.allow_half_half === true;
 
   // 2ºs sabores possíveis: mesma categoria, habilitados e disponíveis.
   const companions = useMemo(
@@ -600,7 +619,7 @@ export function InStoreProductModal({
               onChange={(event) => setNotes(event.target.value)}
               rows={2}
               maxLength={300}
-              placeholder="Ex.: sem cebola, ponto da carne, bem passado..."
+              placeholder={observationPlaceholder}
               className="w-full resize-none rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
             />
           </div>

@@ -8,6 +8,7 @@ import {
   parseCurrencyInput,
 } from "@/lib/currency";
 import type { Category, MenuProduct } from "@/lib/types";
+import { BARCODE_MAX_LENGTH, SKU_MAX_LENGTH } from "@/lib/productCodes";
 import { createClient } from "@/lib/supabase/client";
 import {
   PRODUCT_UNITS,
@@ -46,6 +47,12 @@ interface ProductFormModalProps {
   categories: Category[];
   /** Produto em edição (null = criação). */
   editing: MenuProduct | null;
+  /**
+   * Exibe o toggle "Aceita meio a meio" (flag `showHalfAndHalf` do ramo da
+   * loja — `getBusinessProfile(establishment).showHalfAndHalf`). Quando
+   * `false`, o bloco desaparece e o produto é salvo com `allow_half_half: false`.
+   */
+  showHalfAndHalf?: boolean;
   onClose: () => void;
   onSubmitDone: () => void;
 }
@@ -65,6 +72,10 @@ interface FormState {
   stock_quantity: string;
   /** true = o produto pode ser vendido meio a meio (2 sabores). */
   allow_half_half: boolean;
+  /** Código interno/SKU (opcional, migração 20261230000001). */
+  sku: string;
+  /** Código de barras EAN/GTIN (opcional, migração 20261230000001). */
+  barcode: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -78,6 +89,8 @@ const EMPTY_FORM: FormState = {
   track_stock: false,
   stock_quantity: "0",
   allow_half_half: false,
+  sku: "",
+  barcode: "",
 };
 
 /**
@@ -102,6 +115,8 @@ function toFormState(editing: MenuProduct | null): FormState {
     track_stock: editing.track_stock === true,
     stock_quantity: String(editing.stock_quantity ?? 0),
     allow_half_half: editing.allow_half_half === true,
+    sku: editing.sku ?? "",
+    barcode: editing.barcode ?? "",
   };
 }
 
@@ -148,7 +163,8 @@ function buildStoragePath(establishmentId: string, type: string): string {
 /**
  * Modal "Novo Produto" / "Editar Produto".
  *
- * Campos: Nome, Categoria, Descrição, Preço (R$), Imagem (upload para o bucket
+ * Campos: Nome, Categoria, SKU e Código de barras (opcionais, migração
+ * 20261230000001), Descrição, Preço (R$), Imagem (upload para o bucket
  * `products` do Supabase Storage ou URL manual), Status (Disponível/Pausado) e
  * Controle de estoque (`track_stock` + `stock_quantity`).
  * Envia POST (criar) ou PUT (editar) para /api/products.
@@ -158,6 +174,7 @@ export function ProductFormModal({
   isSuperAdmin,
   categories,
   editing,
+  showHalfAndHalf = true,
   onClose,
   onSubmitDone,
 }: ProductFormModalProps) {
@@ -329,7 +346,13 @@ export function ProductFormModal({
       is_active: form.is_active,
       track_stock: trackStock,
       stock_quantity: stockQuantity,
-      allow_half_half: form.allow_half_half,
+      // Ramo sem meio a meio (ex.: `retail`) não grava a flag: o bloco fica
+      // oculto e o produto é salvo como item comum.
+      allow_half_half: showHalfAndHalf ? form.allow_half_half : false,
+      // Códigos opcionais (migração 20261230000001): vazio vira `null` — na
+      // edição isso limpa o campo; a API normaliza (trim) e valida o tamanho.
+      sku: form.sku.trim() || null,
+      barcode: form.barcode.trim() || null,
     };
 
     setIsSubmitting(true);
@@ -442,6 +465,45 @@ export function ProductFormModal({
               ))}
             </select>
           </div>
+
+          {/* Códigos opcionais (migração 20261230000001): usados na busca do
+              PDV/balcão — o leitor de código de barras bipa direto no campo. */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="p-sku" className="mb-1.5 block text-sm font-semibold text-slate-800">
+                SKU <span className="font-normal text-slate-500">(opcional)</span>
+              </label>
+              <input
+                id="p-sku"
+                value={form.sku}
+                onChange={(e) => set({ sku: e.target.value })}
+                maxLength={SKU_MAX_LENGTH}
+                autoComplete="off"
+                placeholder="Ex: CX-001"
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="p-barcode" className="mb-1.5 block text-sm font-semibold text-slate-800">
+                Código de barras{" "}
+                <span className="font-normal text-slate-500">(EAN, opcional)</span>
+              </label>
+              <input
+                id="p-barcode"
+                value={form.barcode}
+                onChange={(e) => set({ barcode: e.target.value })}
+                maxLength={BARCODE_MAX_LENGTH}
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="Ex: 7891000100103"
+                className={inputClass}
+              />
+            </div>
+          </div>
+          <p className="-mt-2 text-xs text-slate-500">
+            Usados para achar o item rapidamente no PDV (inclusive bipando o
+            leitor de código de barras).
+          </p>
 
           <div>
             <label htmlFor="p-desc" className="mb-1.5 block text-sm font-semibold text-slate-800">
@@ -581,46 +643,50 @@ export function ProductFormModal({
             )}
           </div>
 
-          {/* Meio a meio: libera a escolha de 2 sabores da mesma categoria. */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p
-                  id="p-allow-half-half-label"
-                  className="text-sm font-semibold text-slate-800"
-                >
-                  Aceita meio a meio
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  O cliente pode pedir 1 sabor (inteira) ou 2 sabores (meio a
-                  meio). No meio a meio, o preço cobrado é o do sabor mais caro.
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Ative nos sabores de pizza que podem ser combinados. O outro
-                  sabor precisa estar ativo na mesma categoria e também com esta
-                  opção ativada.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={form.allow_half_half}
-                aria-labelledby="p-allow-half-half-label"
-                onClick={() =>
-                  set({ allow_half_half: !form.allow_half_half })
-                }
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-amber-400/50 ${
-                  form.allow_half_half ? "bg-yellow-400" : "bg-slate-200"
-                }`}
-              >
-                <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                    form.allow_half_half ? "translate-x-5" : "translate-x-0.5"
+          {/* Meio a meio: libera a escolha de 2 sabores da mesma categoria.
+              Só aparece nos ramos com `showHalfAndHalf` (Alimentação) — ver
+              `getBusinessProfile(establishment)` em `lib/businessProfile.ts`. */}
+          {showHalfAndHalf && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p
+                    id="p-allow-half-half-label"
+                    className="text-sm font-semibold text-slate-800"
+                  >
+                    Aceita meio a meio
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    O cliente pode pedir 1 sabor (inteira) ou 2 sabores (meio a
+                    meio). No meio a meio, o preço cobrado é o do sabor mais caro.
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Ative nos sabores de pizza que podem ser combinados. O outro
+                    sabor precisa estar ativo na mesma categoria e também com esta
+                    opção ativada.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={form.allow_half_half}
+                  aria-labelledby="p-allow-half-half-label"
+                  onClick={() =>
+                    set({ allow_half_half: !form.allow_half_half })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-amber-400/50 ${
+                    form.allow_half_half ? "bg-yellow-400" : "bg-slate-200"
                   }`}
-                />
-              </button>
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      form.allow_half_half ? "translate-x-5" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div>
             <label htmlFor="p-image-file" className="mb-1.5 block text-sm font-semibold text-slate-800">

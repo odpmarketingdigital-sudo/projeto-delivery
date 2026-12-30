@@ -24,6 +24,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
+  DEFAULT_BUSINESS_SEGMENT,
+  normalizeBusinessSegment,
+  type BusinessSegment,
+} from "@/lib/businessProfile";
+import {
   evaluateStoreEligibility,
   type StoreEligibilityReason,
 } from "@/lib/storeEligibility";
@@ -36,6 +41,13 @@ export interface PublicStore {
   state: PublicStoreState;
   /** Nome da loja (null no slug inexistente ou sem nome cadastrado). */
   name: string | null;
+  /**
+   * Ramo de atuação da loja (`establishments.business_segment`, migração
+   * 20261230000001) já normalizado — `food_service` em base legada, slug
+   * inexistente ou valor desconhecido. Alimenta `getBusinessProfile` nas
+   * páginas públicas (metadata, rótulos "Cardápio" × "Catálogo").
+   */
+  businessSegment: BusinessSegment;
   /** Motivo da indisponibilidade — para log/diagnóstico, nunca para o cliente. */
   reason: StoreEligibilityReason | null;
   /** Dias de atraso da assinatura (0 quando em dia). */
@@ -45,15 +57,19 @@ export interface PublicStore {
 }
 
 /**
- * Colunas da validação pública (status + assinatura + cobrança).
- * `payment_due_date` é da migração 20261110000023 — bases mais antigas caem
- * para `STORE_COLUMNS` e, por último, para `LEGACY_STORE_COLUMNS`.
+ * Colunas da validação pública (status + assinatura + cobrança + nicho).
+ * `payment_due_date` é da migração 20261110000023 e `business_segment` da
+ * 20261230000001 — bases mais antigas caem para `STORE_COLUMNS` e, por
+ * último, para `LEGACY_STORE_COLUMNS` (sem nenhum dos dois).
  */
 const BILLING_STORE_COLUMNS =
-  "id, name, slug, status, subscription_status, trial_ends_at, subscription_expires_at, payment_due_date";
+  "id, name, slug, status, subscription_status, trial_ends_at, subscription_expires_at, payment_due_date, business_segment";
 
 /** Colunas da validação pública sem as de cobrança (migração 20261110000019). */
 const STORE_COLUMNS = "id, name, slug, status, subscription_status";
+
+/** Colunas da validação pública com o nicho, mas sem as de cobrança. */
+const NICHE_STORE_COLUMNS = `${STORE_COLUMNS}, business_segment`;
 
 /** Colunas mínimas em bases sem a migração de assinaturas (20261110000012). */
 const LEGACY_STORE_COLUMNS = "id, name, slug, status";
@@ -67,6 +83,8 @@ interface StoreRow {
   trial_ends_at?: string | null;
   subscription_expires_at?: string | null;
   payment_due_date?: string | null;
+  /** Ramo de atuação (migração 20261230000001); ausente em bases legadas. */
+  business_segment?: string | null;
 }
 
 /**
@@ -93,7 +111,7 @@ export function isStorePubliclyVisible(store: {
  * derrubar a vitrine.
  */
 function isMissingColumn(error: { message?: string | null } | null): boolean {
-  return /subscription_status|trial_ends_at|subscription_expires_at|payment_due_date/i.test(
+  return /subscription_status|trial_ends_at|subscription_expires_at|payment_due_date|business_segment/i.test(
     error?.message ?? ""
   );
 }
@@ -119,6 +137,7 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
     return {
       state: "missing",
       name: null,
+      businessSegment: DEFAULT_BUSINESS_SEGMENT,
       reason: null,
       daysOverdue: 0,
       dueDate: null,
@@ -135,14 +154,16 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
       .limit(1)
       .maybeSingle();
 
-  // 1) leitura completa → 2) sem as colunas de cobrança → 3) base legada.
-  // Cada recuo só acontece quando o PostgREST acusa coluna ausente (migração
-  // pendente); erro real interrompe a sequência e vira `missing`.
+  // 1) leitura completa → 2) sem as colunas de cobrança (mas com o nicho)
+  // → 3) sem nicho → 4) base legada. Cada recuo só acontece quando o PostgREST
+  // acusa coluna ausente (migração pendente); erro real interrompe a sequência
+  // e vira `missing`.
   let row: StoreRow | null = null;
   let lastError: { message?: string | null } | null = null;
 
   for (const columns of [
     BILLING_STORE_COLUMNS,
+    NICHE_STORE_COLUMNS,
     STORE_COLUMNS,
     LEGACY_STORE_COLUMNS,
   ]) {
@@ -166,6 +187,7 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
     return {
       state: "missing",
       name: null,
+      businessSegment: DEFAULT_BUSINESS_SEGMENT,
       reason: null,
       daysOverdue: 0,
       dueDate: null,
@@ -176,6 +198,7 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
     return {
       state: "missing",
       name: null,
+      businessSegment: DEFAULT_BUSINESS_SEGMENT,
       reason: null,
       daysOverdue: 0,
       dueDate: null,
@@ -183,6 +206,8 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
   }
 
   const name = row.name?.trim() || null;
+  // Ramo de atuação: ausente em base legada / valor desconhecido → Alimentação.
+  const businessSegment = normalizeBusinessSegment(row.business_segment);
   const eligibility = evaluateStoreEligibility(row);
 
   if (!eligibility.isEligible) {
@@ -202,6 +227,7 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
     return {
       state: "offline",
       name,
+      businessSegment,
       reason: eligibility.reason,
       daysOverdue: eligibility.daysOverdue,
       dueDate: eligibility.dueDate,
@@ -211,6 +237,7 @@ export async function resolvePublicStore(slug: string): Promise<PublicStore> {
   return {
     state: "online",
     name,
+    businessSegment,
     reason: null,
     daysOverdue: eligibility.daysOverdue,
     dueDate: eligibility.dueDate,

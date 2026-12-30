@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Category, MenuAddon, MenuAddonGroup, MenuData, MenuProduct } from "@/lib/types";
 import { compareByOrder } from "@/lib/menuOrder";
+import { getBusinessProfile } from "@/lib/businessProfile";
 import { getProductImageUrl } from "@/lib/products/productImage";
 import { formatUnitPrice, normalizeProductUnit } from "@/lib/units";
 import { useEstablishment } from "./useEstablishment";
@@ -176,6 +177,19 @@ export function PainelProdutos() {
       .sort(compareByOrder);
   }, [products, categoryFilter, query]);
 
+  /**
+   * Perfil do ramo da loja selecionada (`lib/businessProfile.ts`): decide, por
+   * exemplo, se o cadastro de produto mostra o toggle "Aceita meio a meio".
+   * Lojas sem `business_segment` (ou bases sem a coluna) caem em Alimentação.
+   */
+  const businessProfile = useMemo(
+    () =>
+      getBusinessProfile(
+        establishments.find((est) => est.id === establishmentId) ?? null
+      ),
+    [establishments, establishmentId]
+  );
+
   const openCreate = () => {
     setEditingProduct(null);
     setMenuError(null);
@@ -323,7 +337,7 @@ export function PainelProdutos() {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              Cardápio do Estabelecimento
+              {businessProfile.catalogLabel} do Estabelecimento
             </h1>
             <p className="mt-1 text-sm text-slate-600">
               Crie categorias, adicione itens e pause produtos esgotados.
@@ -687,6 +701,7 @@ export function PainelProdutos() {
           isSuperAdmin={isSuperAdmin}
           categories={categories}
           editing={editingProduct}
+          showHalfAndHalf={businessProfile.showHalfAndHalf}
           onClose={() => {
             setIsProductModalOpen(false);
             setEditingProduct(null);

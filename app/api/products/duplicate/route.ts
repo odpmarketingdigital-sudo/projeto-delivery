@@ -15,8 +15,9 @@ import type { MenuAddon, MenuAddonGroup, MenuProduct } from "@/lib/types";
  * O que é copiado do original:
  *  - todos os campos de `products` (nome, descrição, preço, categoria,
  *    `is_active`/disponibilidade, `track_stock`/`stock_quantity`,
- *    `allow_half_half`, imagem etc.), exceto `id`, `name`, `created_at` e
- *    `updated_at`;
+ *    `allow_half_half`, imagem etc.), exceto `id`, `name`, `created_at`,
+ *    `updated_at` e os códigos `sku`/`barcode` (identidade do item — a cópia
+ *    nasce sem código, para o lojista informar o dela);
  *  - os grupos de opcionais (`addon_groups`) e os adicionais (`addons`) do
  *    produto, religados à cópia (o vínculo grupo → item é reconstruído com o
  *    mapa de ids antigos → novos).
@@ -45,6 +46,10 @@ const PRODUCT_COLUMNS_NOT_COPIED = new Set([
   "updated_at",
   // Join opcional `categories ( name )` (não é coluna da tabela).
   "categories",
+  // Códigos de identificação (migração 20261230000001): uma cópia não pode
+  // herdar o SKU/código de barras do original (são a identidade do item).
+  "sku",
+  "barcode",
 ]);
 
 /** Linha crua de `products` como vem do PostgREST (`price` pode ser string). */

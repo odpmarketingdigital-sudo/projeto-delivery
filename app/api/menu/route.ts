@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { normalizeBusinessSegment } from "@/lib/businessProfile";
 import { createAdminClient } from "@/lib/supabase/server";
 import { evaluateStoreEligibility } from "@/lib/storeEligibility";
 import { fetchWithOrderFallback } from "@/lib/menuOrder";
@@ -96,6 +97,13 @@ function mapEstablishment(
   return {
     id: String(row.id ?? ""),
     slug: typeof row.slug === "string" && row.slug ? row.slug : null,
+    /**
+     * Ramo de atuação (migração 20261230000001): a vitrine deriva o perfil do
+     * nicho (`getBusinessProfile`) para trocar "Cardápio" × "Catálogo" e o
+     * placeholder de observações. Base legada sem a coluna cai em
+     * `food_service`, igual ao comportamento anterior.
+     */
+    business_segment: normalizeBusinessSegment(row.business_segment),
     name: row.name?.trim() || "Estabelecimento",
     description:
       typeof row.description === "string" && row.description

@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import type { BusinessProfile } from "@/lib/businessProfile";
 import { permissionForPanelPage } from "@/lib/permissions";
 import { WAITER_HOME_PATH } from "@/lib/waiterMode";
 
@@ -72,6 +73,19 @@ export type NavIconName =
   | "team"
   | "user";
 
+/**
+ * Flags do perfil de nicho (`lib/businessProfile.ts`) que liberam itens do
+ * menu. Um item com `requiredProfileFlag` só aparece quando a flag está ativa
+ * no perfil da loja (ex.: "Mesas" exige `showTables`).
+ */
+export type NavProfileFlag = "showTables";
+
+/**
+ * Rótulos do perfil de nicho que substituem o `label` fixo do item
+ * (ex.: "Cardápio" × "Catálogo" para a rota `/painel/produtos`).
+ */
+export type NavProfileLabelKey = "catalogLabel";
+
 /** Item de menu que aponta direto para uma rota. */
 export interface NavItem {
   kind: "item";
@@ -79,6 +93,16 @@ export interface NavItem {
   href: string;
   label: string;
   icon: NavIconName;
+  /**
+   * Flag do perfil de nicho: o item só aparece quando a flag está ativa
+   * (`applyBusinessProfileToNav`). Ausente = aparece em todos os nichos.
+   */
+  requiredProfileFlag?: NavProfileFlag;
+  /**
+   * Rótulo do perfil de nicho que substitui `label` na renderização
+   * (`applyBusinessProfileToNav`). Ausente = rótulo fixo.
+   */
+  profileLabelKey?: NavProfileLabelKey;
 }
 
 /**
@@ -121,11 +145,17 @@ export const STORE_NAV: NavNode[] = [
         icon: "orders",
       },
       {
+        /**
+         * Salão/mesas: só existe em ramos com `showTables` (Alimentação). Nos
+         * demais o item some do menu; a rota `/painel/mesas` continua válida e
+         * mostra um aviso discreto quando aberta direto (ver `PainelMesas`).
+         */
         kind: "item",
         page: "mesas",
         href: "/painel/mesas",
         label: "Mesas",
         icon: "tables",
+        requiredProfileFlag: "showTables",
       },
       {
         /**
@@ -141,11 +171,17 @@ export const STORE_NAV: NavNode[] = [
     ],
   },
   {
+    /**
+     * Catálogo de produtos: o rótulo vem do nicho da loja ("Cardápio" em
+     * Alimentação, "Catálogo" em Outros ramos). Rota e `PanelPage` continuam
+     * `produtos` — nada de URL/favorito muda.
+     */
     kind: "item",
     page: "produtos",
     href: "/painel/produtos",
     label: "Cardápio",
     icon: "products",
+    profileLabelKey: "catalogLabel",
   },
   {
     kind: "group",
@@ -342,6 +378,50 @@ export const WAITER_NAV: NavItem[] = [
     icon: "waiter",
   },
 ];
+
+/**
+ * Ajusta o menu da loja ao perfil de nicho (`getBusinessProfile`):
+ *
+ *  - esconde os itens cuja `requiredProfileFlag` está desligada no perfil
+ *    (ex.: "Mesas" em `retail`, onde `showTables = false`) e descarta o grupo
+ *    que ficar sem nenhum filho (o grupo "Operação" continua com Pedidos e
+ *    PDV, então permanece);
+ *  - troca o `label` fixo pelo rótulo do perfil quando o item define
+ *    `profileLabelKey` ("Cardápio" × "Catálogo").
+ *
+ * O array original não é mutado: itens/grupos afetados são copiados. Rótulos
+ * fixos de itens sem `profileLabelKey` e as rotas (`href`) nunca mudam.
+ *
+ * Roda ANTES de `resolveVisibleNav` (permissões do membro da equipe): nicho e
+ * permissão são filtros independentes e ambos precisam passar.
+ */
+export function applyBusinessProfileToNav(
+  nodes: NavNode[],
+  profile: BusinessProfile
+): NavNode[] {
+  const applyToItem = (item: NavItem): NavItem | null => {
+    if (item.requiredProfileFlag && !profile[item.requiredProfileFlag]) {
+      return null;
+    }
+    if (!item.profileLabelKey) return item;
+    const label = profile[item.profileLabelKey]?.trim();
+    return label && label !== item.label ? { ...item, label } : item;
+  };
+
+  const visible: NavNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === "item") {
+      const next = applyToItem(node);
+      if (next) visible.push(next);
+      continue;
+    }
+    const children = node.children
+      .map(applyToItem)
+      .filter((child): child is NavItem => child !== null);
+    if (children.length > 0) visible.push({ ...node, children });
+  }
+  return visible;
+}
 
 /**
  * Regras de visibilidade/permissão dos itens do menu de loja.

@@ -40,6 +40,11 @@ import {
   sanitizePixText,
 } from "@/lib/pix/brcode";
 import { RETURN_FEE_MAX_AMOUNT } from "@/lib/returnFee";
+import {
+  BUSINESS_SEGMENTS,
+  normalizeBusinessSegment,
+  readBusinessSegment,
+} from "@/lib/businessProfile";
 
 /** Campos aceitos no body do PUT /api/establishment. */
 export interface IdentityUpdate {
@@ -143,6 +148,12 @@ export interface IdentityUpdate {
   return_fee_own_delivery?: boolean;
   /** Escopo: pedido enviado ao sistema de entregas / parceiro externo. */
   return_fee_partner_delivery?: boolean;
+  /**
+   * Ramo de atuação da loja (coluna `business_segment`, migração
+   * 20261230000001): `food_service` (Alimentação, padrão) ou `retail` (Outros
+   * ramos). Validado com `readBusinessSegment` (`lib/businessProfile.ts`).
+   */
+  business_segment?: string | null;
 }
 
 /** Limite de caracteres espelhado no formulário do painel. */
@@ -383,6 +394,27 @@ function isMissingReturnFeeColumn(
   );
 }
 
+/** Coluna do ramo de atuação (migração 20261230000001). */
+const BUSINESS_SEGMENT_SQL =
+  "alter table public.establishments add column if not exists business_segment text not null default 'food_service';";
+
+/** Coluna `business_segment` ainda não migrada? */
+function isMissingBusinessSegmentColumn(
+  error: { code?: string | null; message?: string | null } | null
+): boolean {
+  const message = error?.message ?? "";
+  return (
+    /\bbusiness_segment\b/i.test(message) &&
+    (/does not exist/i.test(message) || /could not find/i.test(message))
+  );
+}
+
+/** Mensagem única de nicho inválido (`readBusinessSegment` devolveu `null`). */
+const INVALID_BUSINESS_SEGMENT_ERROR =
+  `Ramo de atuação inválido. Use ${BUSINESS_SEGMENTS.map(
+    (segment) => `"${segment}"`
+  ).join(" ou ")}.`;
+
 /**
  * Valida/normaliza uma lista de bandeiras de cartão vinda do painel.
  *
@@ -469,12 +501,18 @@ export async function GET(request: Request) {
     );
   }
 
-  const row = data as unknown as { opening_hours?: unknown };
+  const row = data as unknown as {
+    opening_hours?: unknown;
+    business_segment?: unknown;
+  };
   return NextResponse.json(
     {
       establishment: {
         ...data,
         opening_hours: normalizeOpeningHours(row.opening_hours),
+        // Base sem a coluna (ou valor desconhecido) cai em `food_service` —
+        // mesmo fallback do painel/vitrine (`lib/businessProfile.ts`).
+        business_segment: normalizeBusinessSegment(row.business_segment),
       },
     },
     { status: 200 }
@@ -594,6 +632,18 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
     updateFields.opening_hours = parsed.value;
+  }
+
+  // ---- Ramo de atuação / nicho da loja (migração 20261230000001) ----------
+  if (body.business_segment !== undefined) {
+    const segment = readBusinessSegment(body.business_segment);
+    if (!segment) {
+      return NextResponse.json(
+        { error: INVALID_BUSINESS_SEGMENT_ERROR },
+        { status: 400 }
+      );
+    }
+    updateFields.business_segment = segment;
   }
 
   // ---- Pedido mínimo (migração 20261111000003) ----------------------------
@@ -1079,7 +1129,7 @@ export async function PUT(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Informe ao menos um campo: `name`, `description`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `pix_enabled`, `pix_key_type`, `pix_key`, `pix_merchant_name`, `pix_merchant_city`, `return_fee_enabled`, `return_fee_amount`, `return_fee_apply_card`, `return_fee_apply_cash`, `return_fee_own_delivery`, `return_fee_partner_delivery`, `logo_url`, `banner_url` ou configurações de entrega.",
+          "Informe ao menos um campo: `name`, `description`, `business_segment`, `whatsapp`, `whatsapp_checkout_enabled`, `direct_whatsapp_checkout`, `opening_hours`, `min_order_value`, `accepted_meal_vouchers`, `accepted_credit_brands`, `accepted_debit_brands`, `pix_enabled`, `pix_key_type`, `pix_key`, `pix_merchant_name`, `pix_merchant_city`, `return_fee_enabled`, `return_fee_amount`, `return_fee_apply_card`, `return_fee_apply_cash`, `return_fee_own_delivery`, `return_fee_partner_delivery`, `logo_url`, `banner_url` ou configurações de entrega.",
       },
       { status: 400 }
     );
@@ -1165,6 +1215,9 @@ export async function PUT(request: Request) {
   // Número da loja (coluna `whatsapp`, migração 20261110000006) — base legada
   // sem a coluna não pode derrubar o restante do formulário.
   const hasWhatsAppNumber = "whatsapp" in updateFields;
+  // Ramo de atuação (migração 20261230000001) — mesma tolerância: base legada
+  // salva o restante e avisa via `warning`.
+  const hasBusinessSegment = "business_segment" in updateFields;
 
   // Campos efetivamente enviados no UPDATE. Bases legadas podem não ter a
   // coluna `description`; nesse caso seguimos com o restante dos campos e os
@@ -1390,6 +1443,39 @@ export async function PUT(request: Request) {
 
   if (
     updateError &&
+    hasBusinessSegment &&
+    isMissingBusinessSegmentColumn(updateError)
+  ) {
+    const rest: Record<string, unknown> = { ...currentFields };
+    delete rest.business_segment;
+
+    if (Object.keys(rest).length > 0) {
+      currentFields = rest;
+      ({ data: updated, error: updateError } = await runUpdate(
+        rest,
+        "description" in rest,
+        "opening_hours" in rest
+      ));
+      const segmentWarning =
+        "O ramo de atuação ainda não foi gravado: a coluna `business_segment` não existe. " +
+        "Execute a migração 20261230000001_add_business_segment_and_product_codes.sql " +
+        `no SQL Editor do Supabase: ${BUSINESS_SEGMENT_SQL}`;
+      warning = warning ? `${warning} ${segmentWarning}` : segmentWarning;
+    } else {
+      return NextResponse.json(
+        {
+          error:
+            "A coluna do ramo de atuação ainda não existe no banco. Execute a " +
+            "migração 20261230000001_add_business_segment_and_product_codes.sql no SQL Editor do Supabase. " +
+            `SQL: ${BUSINESS_SEGMENT_SQL}`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (
+    updateError &&
     hasDelivery &&
     isMissingDeliveryColumn(updateError)
   ) {
@@ -1605,6 +1691,8 @@ export async function PUT(request: Request) {
     // Taxa de retorno no pagamento na entrega (migração 20261226000001) —
     // mesmo tratamento (fora do `select` base para tolerar bases legadas).
     ...RETURN_FEE_FIELDS,
+    // Ramo de atuação (migração 20261230000001) — mesmo tratamento.
+    "business_segment",
   ]) {
     if (field in currentFields) {
       deliveryUpdates[field] = currentFields[field];
