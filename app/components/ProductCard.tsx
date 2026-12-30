@@ -3,6 +3,12 @@
 import type { Product } from "@/lib/types";
 import { isPriceOnRequest } from "@/lib/catalogOrder";
 import { getProductImageUrl } from "@/lib/products/productImage";
+import {
+  formatQuantityLabel,
+  formatUnitPrice,
+  normalizeProductUnit,
+  unitPriceSuffix,
+} from "@/lib/units";
 
 interface ProductCardProps {
   product: Product;
@@ -25,9 +31,10 @@ export function ProductCard({
 }: ProductCardProps) {
   // Produto sem preço definido (0/nulo) = "Sob Consulta" no catálogo.
   const priceOnRequest = isPriceOnRequest(product.preco);
-  const formattedPrice = priceOnRequest
-    ? ""
-    : `R$ ${product.preco.toFixed(2).replace(".", ",")}`;
+  // Unidade de medida: `un` segue "R$ 12,90"; peso/volume mostra "R$ 69,90 / kg"
+  // (produto sem `unit_type` = `un`, compatível com o catálogo anterior).
+  const unit = normalizeProductUnit(product.unit_type);
+  const formattedPrice = priceOnRequest ? "" : formatUnitPrice(product.preco, unit);
 
   // Estoque controlado e zerado => item esgotado na vitrine.
   const soldOut =
@@ -108,10 +115,12 @@ export function ProductCard({
                 className="flex items-center gap-1 rounded-full bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
               >
                 <span
-                  title={`${quantity} unidade(s) no carrinho`}
+                  title={`${formatQuantityLabel(quantity, unit)} no carrinho${
+                    unitPriceSuffix(unit) ? " (quantidade por peso/volume)" : ""
+                  }`}
                   className="rounded-full px-1 text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-300"
                 >
-                  {quantity} no carrinho
+                  {formatQuantityLabel(quantity, unit)} no carrinho
                 </span>
                 <button
                   type="button"

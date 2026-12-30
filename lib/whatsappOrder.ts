@@ -22,6 +22,13 @@
 
 import { paymentMethodLabel } from "@/lib/paymentLabels";
 import {
+  formatQuantityLabel,
+  normalizeProductUnit,
+  normalizeQuantity,
+  unitPriceSuffix,
+  type ProductUnit,
+} from "@/lib/units";
+import {
   RETURN_FEE_LABEL,
   returnInstructionLines,
   type CashReturnReason,
@@ -48,7 +55,10 @@ export interface WhatsAppOrderAddon {
 
 export interface WhatsAppOrderItem {
   name: string;
+  /** Quantidade: decimal para peso/volume (`kg`/`g`/`l`/`ml`) e inteira em `un`. */
   quantity: number;
+  /** Unidade de medida (`un` quando ausente — pedidos anteriores à migração). */
+  unit_type?: ProductUnit | string | null;
   /** Preço unitário (produto + adicionais). Opcional. */
   unit_price?: number | null;
   /** Total da linha (unitário × quantidade). Opcional. */
@@ -212,7 +222,9 @@ export function buildOrderWhatsAppMessage(
 
   lines.push("*Itens*");
   for (const item of input.items) {
-    const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    // Unidade de medida: `un` segue "2x Item"; peso/volume vira "1,5 kg Item".
+    const unit = normalizeProductUnit(item.unit_type);
+    const quantity = normalizeQuantity(item.quantity, unit) ?? 1;
     const lineTotal =
       typeof item.line_total === "number" && Number.isFinite(item.line_total)
         ? item.line_total
@@ -226,9 +238,11 @@ export function buildOrderWhatsAppMessage(
       lineTotal != null
         ? ` - ${formatWhatsAppCurrency(lineTotal)}`
         : unitPrice != null
-          ? ` - ${formatWhatsAppCurrency(unitPrice)} cada`
+          ? ` - ${formatWhatsAppCurrency(unitPrice)}${unitPriceSuffix(unit) || " cada"}`
           : "";
-    lines.push(`• ${quantity}x ${item.name.trim()}${priceLabel}`);
+    lines.push(
+      `• ${formatQuantityLabel(quantity, unit)} ${item.name.trim()}${priceLabel}`
+    );
 
     for (const addon of item.addons ?? []) {
       const addonPrice =

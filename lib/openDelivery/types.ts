@@ -25,6 +25,7 @@
  */
 
 import type { OrderStatus } from "@/lib/types";
+import type { ProductUnit } from "@/lib/units";
 import { normalizeWebhookUrl } from "@/lib/integrations/webhookEvents";
 
 // ---------------------------------------------------------------------------
@@ -360,7 +361,17 @@ export interface OpenDeliveryItem {
   id: string;
   name: string;
   externalCode: string | null;
+  /**
+   * Quantidade: inteira em `un`, decimal (até 3 casas) em `kg`/`g`/`l`/`ml`.
+   * `unitPrice`/`totalPrice` são sempre POR unidade de medida (`unitType`).
+   */
   quantity: number;
+  /**
+   * Unidade de medida do item (`un` no padrão e nos pedidos anteriores à
+   * migração). O contrato Open Delivery 1.4 não tem campo de unidade: o peso
+   * viaja como `quantity` decimal, então o PDV lê `1.5` como 1,5 kg.
+   */
+  unitType: ProductUnit;
   /** Preço unitário do produto (sem adicionais). */
   unitPrice: number;
   /** Preço total da linha (produto + adicionais, x quantidade). */

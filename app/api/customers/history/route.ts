@@ -11,6 +11,7 @@ import {
   type CustomerSummary,
   type PanelOrderItem,
 } from "@/lib/types";
+import { normalizeProductUnit } from "@/lib/units";
 
 /** Linha crua de `orders` (campos tolerantes a aliases legados). */
 type OrderRow = Record<string, unknown>;
@@ -36,6 +37,16 @@ function money(value: unknown): number {
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Quantidade do item: decimal para peso/volume (kg/l) e inteira em `un`.
+ * Lida como número puro — quantidade não é valor monetário, então não passa
+ * pelas regras de dinheiro (`money`/`round2`).
+ */
+function quantityOf(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 /** Remove acentos e normaliza espaços/caixa para agrupar nomes iguais. */
@@ -66,7 +77,9 @@ function mapItems(value: unknown): PanelOrderItem[] {
         ? { product_id: item.product_id }
         : {}),
       name: typeof item.name === "string" ? item.name : "Item",
-      quantity: money(item.quantity),
+      quantity: quantityOf(item.quantity),
+      // Unidade de medida gravada no pedido (antigos → `un`).
+      unit_type: normalizeProductUnit(item.unit_type),
       unit_price: money(item.unit_price),
       line_total: money(item.line_total),
       ...(Array.isArray(item.addons)

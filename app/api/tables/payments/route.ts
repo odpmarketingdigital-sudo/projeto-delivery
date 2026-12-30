@@ -12,6 +12,12 @@ import { roundCurrency } from "@/lib/pdv";
 import { belongsToTableSession } from "@/lib/tableSession";
 import { computeServiceFee } from "@/lib/tableBillSplit";
 import { fetchEstablishmentServiceFeePercent } from "@/lib/tableServiceFee";
+import {
+  lineTotalOf,
+  normalizeProductUnit,
+  normalizeQuantity,
+  PRODUCT_UNIT_LABELS,
+} from "@/lib/units";
 
 /**
  * POST /api/tables/payments
@@ -61,6 +67,8 @@ interface SessionOrderRow {
   items?: Array<{
     name?: string;
     quantity?: number;
+    /** Unidade gravada no pedido (`un` para pedidos antigos). */
+    unit_type?: string | null;
     unit_price?: number;
     line_total?: number;
   }> | null;
@@ -75,6 +83,14 @@ interface PartialPaymentRow {
 
 function isMissingSchemaError(message: string | undefined): boolean {
   return /does not exist|could not find|schema cache/i.test(message ?? "");
+}
+
+/**
+ * Arredonda quantidades para a precisão da coluna (`numeric(12,3)`, migração
+ * 20261227000002) — evita `1.1 - 0.3 = 0.8000000000000001` no saldo do item.
+ */
+function roundQuantity(value: number): number {
+  return Math.round((Number(value) || 0) * 1000) / 1000;
 }
 
 export async function POST(request: Request) {
@@ -238,9 +254,8 @@ export async function POST(request: Request) {
     for (const raw of rawItems) {
       const orderId = typeof raw.order_id === "string" ? raw.order_id.trim() : "";
       const itemIndex = Number(raw.item_index);
-      const quantity = Math.floor(Number(raw.quantity) || 0);
       const order = orders.find((candidate) => candidate.id === orderId);
-      if (!order || !Number.isInteger(itemIndex) || itemIndex < 0 || quantity <= 0) {
+      if (!order || !Number.isInteger(itemIndex) || itemIndex < 0) {
         return NextResponse.json(
           { error: "Item de pagamento inválido." },
           { status: 400 }
@@ -262,7 +277,24 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const itemQty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+
+      // Unidade gravada no pedido (`un` para pedidos antigos): a quantidade
+      // recebida é decimal em peso/volume (`kg`/`g`/`l`/`ml`) e inteira em `un`.
+      const unitType = normalizeProductUnit(item.unit_type);
+      const quantity = normalizeQuantity(raw.quantity, unitType);
+      if (quantity === null) {
+        return NextResponse.json(
+          {
+            error:
+              unitType === "un"
+                ? "Item de pagamento inválido."
+                : `Quantidade inválida para "${item.name ?? ""}" (informe em ${PRODUCT_UNIT_LABELS[unitType]}).`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const itemQty = normalizeQuantity(item.quantity, unitType) ?? 1;
       const lineTotal = Number(item.line_total);
       const unitPrice = roundCurrency(
         Number.isFinite(lineTotal) && lineTotal > 0
@@ -272,7 +304,7 @@ export async function POST(request: Request) {
       const alreadyQty = (partialByOrder.get(orderId) ?? [])
         .filter((row) => row.item_index === itemIndex)
         .reduce((sum, row) => sum + (Number(row.quantity) || 0), 0);
-      const remainingQty = Math.max(0, itemQty - alreadyQty);
+      const remainingQty = Math.max(0, roundQuantity(itemQty - alreadyQty));
       if (quantity > remainingQty) {
         return NextResponse.json(
           { error: `Quantidade maior que o saldo do item "${item.name ?? ""}".` },
@@ -283,7 +315,7 @@ export async function POST(request: Request) {
         orderId,
         itemIndex,
         quantity,
-        amount: roundCurrency(quantity * unitPrice),
+        amount: lineTotalOf(quantity, unitPrice),
       });
     }
     if (itemPayments.length === 0) {

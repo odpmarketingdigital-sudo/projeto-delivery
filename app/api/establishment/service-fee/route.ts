@@ -30,7 +30,8 @@ import {
  *
  * Autorização: sessão válida + dono da loja (ou `super_admin`), igual ao PIN do
  * modo garçom (`/api/establishment/waiter-pin`). O card que consome esta rota é
- * `app/painel/configuracoes/ServiceFeeCard.tsx`.
+ * `app/painel/configuracoes/ServiceFeeCard.tsx`, renderizado em
+ * `/painel/configuracoes/pagamentos` (desde a remoção da tela Salão).
  */
 
 /** Corpo aceito no PUT. */

@@ -29,6 +29,13 @@ import {
   resolveStoreWhatsAppNumber,
   type WhatsAppCheckoutSettings,
 } from "@/lib/whatsappOrder";
+import {
+  formatQuantityLabel,
+  lineTotalOf,
+  normalizeProductUnit,
+  normalizeQuantity,
+  type ProductUnit,
+} from "@/lib/units";
 
 /** Campos de `establishments` usados pelo modo catálogo. */
 export interface CatalogStoreSettings extends WhatsAppCheckoutSettings {
@@ -46,7 +53,10 @@ export interface CatalogOrderAddon {
 /** Item da sacola já normalizado para a mensagem do WhatsApp. */
 export interface CatalogOrderItem {
   name: string;
+  /** Quantidade: decimal para peso/volume (`kg`/`g`/`l`/`ml`) e inteira em `un`. */
   quantity: number;
+  /** Unidade de medida do produto (`un` quando ausente/pedido antigo). */
+  unit_type?: ProductUnit | string | null;
   /** Preço unitário (produto + adicionais). */
   unit_price?: number | null;
   /** Total da linha (unitário × quantidade). */
@@ -119,14 +129,15 @@ function formatCepForDisplay(raw: string): string {
 }
 
 /** Valor monetário da linha, quando conhecido. */
-function lineTotalOf(item: CatalogOrderItem): number | null {
+function catalogLineTotal(item: CatalogOrderItem): number | null {
   if (typeof item.line_total === "number" && Number.isFinite(item.line_total)) {
     return item.line_total;
   }
   if (typeof item.unit_price === "number" && Number.isFinite(item.unit_price)) {
-    return (
-      item.unit_price * Math.max(1, Math.floor(Number(item.quantity) || 1))
-    );
+    // Preço × quantidade respeitando a unidade: 0,5 kg não pode virar 1 kg.
+    const unit = normalizeProductUnit(item.unit_type);
+    const quantity = normalizeQuantity(item.quantity, unit) ?? 1;
+    return lineTotalOf(item.unit_price, quantity);
   }
   return null;
 }
@@ -154,8 +165,9 @@ export function buildCatalogWhatsAppMessage(
   let subtotal = 0;
 
   for (const item of input.items) {
-    const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const lineTotal = lineTotalOf(item);
+    const unit = normalizeProductUnit(item.unit_type);
+    const quantity = normalizeQuantity(item.quantity, unit) ?? 1;
+    const lineTotal = catalogLineTotal(item);
     const onRequest =
       item.price_on_request === true ||
       (typeof item.line_total !== "number" &&
@@ -173,7 +185,9 @@ export function buildCatalogWhatsAppMessage(
         ? ` - ${formatWhatsAppCurrency(lineTotal)}`
         : "";
 
-    lines.push(`• ${quantity}x ${item.name.trim()}${priceLabel}`);
+    lines.push(
+      `• ${formatQuantityLabel(quantity, unit)} ${item.name.trim()}${priceLabel}`
+    );
 
     for (const addon of item.addons ?? []) {
       const addonPrice =

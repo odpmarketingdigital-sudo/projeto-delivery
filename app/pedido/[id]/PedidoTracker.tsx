@@ -30,10 +30,18 @@ import {
 } from "@/lib/whatsappOrder";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
 import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
+import {
+  formatQuantityLabel,
+  normalizeProductUnit,
+  normalizeQuantity,
+  type ProductUnit,
+} from "@/lib/units";
 
 interface TrackerItem {
   name: string;
   quantity: number;
+  /** Unidade de medida do produto (snapshot do pedido; `un` em pedidos antigos). */
+  unit_type: ProductUnit;
   line_total: number;
   addons?: Array<{ name: string }>;
 }
@@ -217,9 +225,11 @@ function normalizeTracker(raw: unknown): TrackerOrder | null {
     status,
     items: items.map((it) => {
       const o = (typeof it === "object" && it !== null ? it : {}) as Record<string, unknown>;
+      const unitType = normalizeProductUnit(o.unit_type);
       return {
         name: typeof o.name === "string" ? o.name : "Item",
-        quantity: Math.max(1, Math.floor(num(o.quantity ?? 1))),
+        quantity: normalizeQuantity(o.quantity ?? 1, unitType) ?? 1,
+        unit_type: unitType,
         line_total: num(o.line_total),
         addons: Array.isArray(o.addons)
           ? (o.addons as Array<{ name?: unknown }>)
@@ -434,7 +444,9 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
 
   const waHref = useMemo(() => {
     if (!whatsapp || !order) return null;
-    const lines = order.items.map((it) => `- ${it.quantity}x ${it.name}`).join("\n");
+    const lines = order.items
+      .map((it) => `- ${formatQuantityLabel(it.quantity, it.unit_type)} ${it.name}`)
+      .join("\n");
     const text = `Olá, ${estName}! Fiz o pedido ${order.id.slice(0, 8)}:\n${lines}\nTotal: ${formatBRL(order.total)}. Gostaria de acompanhar o status.`;
     return `https://wa.me/${whatsapp}?text=${encodeURIComponent(text)}`;
   }, [whatsapp, order, estName]);
@@ -851,7 +863,9 @@ export function PedidoTracker({ orderId }: { orderId: string }) {
           <ul className="mt-3 flex flex-col gap-2">
             {order.items.map((it, i) => (
               <li key={`${order.id}-${i}`} className="flex justify-between gap-2 text-sm text-gray-700 dark:text-gray-200">
-                <span className="font-medium">{it.quantity}x {it.name}</span>
+                <span className="font-medium">
+                  {formatQuantityLabel(it.quantity, it.unit_type)} {it.name}
+                </span>
                 <span className="tabular-nums text-gray-400">{formatBRL(it.line_total)}</span>
               </li>
             ))}

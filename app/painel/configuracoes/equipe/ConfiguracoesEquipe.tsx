@@ -440,11 +440,10 @@ export function ConfiguracoesEquipe() {
           </ul>
         )}
         <p className="text-xs leading-relaxed text-slate-500">
-          O antigo <strong>Modo garçom</strong> (PIN por aparelho, em
-          Configurações › Salão) continua funcionando como recurso legado,
-          restrito ao salão do aparelho. Para liberar módulos por pessoa, use a
-          equipe acima. Desativar um membro não apaga o histórico de pedidos da
-          loja.
+          O antigo <strong>Modo garçom</strong> (PIN por aparelho) segue apenas
+          como recurso legado, restrito ao aparelho do salão — para liberar
+          módulos por pessoa, use a equipe acima. Desativar um membro não apaga o
+          histórico de pedidos da loja.
         </p>
       </main>
 

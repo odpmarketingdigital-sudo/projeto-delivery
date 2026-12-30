@@ -169,7 +169,7 @@ export function WaiterGate({ isWaiterMode }: { isWaiterMode: boolean }) {
       </section>
 
       <p className="text-center text-xs text-slate-500">
-        O PIN é definido pelo responsável da loja em Configurações › Modo garçom.
+        O PIN do modo garçom é definido pelo responsável da loja.
       </p>
     </main>
   );

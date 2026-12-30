@@ -9,6 +9,35 @@ import {
 } from "@/lib/currency";
 import type { Category, MenuProduct } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import {
+  PRODUCT_UNITS,
+  PRODUCT_UNIT_FULL_LABELS,
+  PRODUCT_UNIT_LABELS,
+  normalizeProductUnit,
+  quantityStep,
+  type ProductUnit,
+} from "@/lib/units";
+
+/**
+ * Texto de apoio de cada unidade de medida (migração 20261227000001).
+ * Em `un` o preço é por unidade e a quantidade é inteira; em peso/volume o
+ * preço é POR unidade de medida e a quantidade aceita decimais.
+ *
+ * Usa a sigla curta + exemplo com o valor unitário (o nome por extenso já
+ * aparece no próprio `<option>` do seletor).
+ */
+const UNIT_HINTS: Record<ProductUnit, string> = {
+  un: "Quantidade inteira (1, 2, 3…). O preço é por unidade.",
+  kg: "Quantidade decimal em quilos (0,5 kg). O preço é por quilo.",
+  g: "Quantidade em gramas (250 g). O preço é por grama.",
+  l: "Quantidade decimal em litros (1,5 l). O preço é por litro.",
+  ml: "Quantidade em mililitros (350 ml). O preço é por mililitro.",
+};
+
+/** `true` quando o estoque pode ter decimais (peso/volume). */
+function stockAllowsDecimals(unit: ProductUnit): boolean {
+  return quantityStep(unit) < 1;
+}
 
 interface ProductFormModalProps {
   establishmentId: string;
@@ -26,6 +55,8 @@ interface FormState {
   category_id: string;
   description: string;
   price: string;
+  /** Unidade de medida: `un` (padrão) | `kg` | `g` | `l` | `ml`. */
+  unit_type: ProductUnit;
   image_url: string;
   is_active: boolean;
   /** true = estoque limitado; false = estoque ilimitado. */
@@ -41,6 +72,7 @@ const EMPTY_FORM: FormState = {
   category_id: "",
   description: "",
   price: "",
+  unit_type: "un",
   image_url: "",
   is_active: true,
   track_stock: false,
@@ -62,6 +94,8 @@ function toFormState(editing: MenuProduct | null): FormState {
     category_id: editing.category_id ?? "",
     description: editing.description,
     price: formatCurrencyValue(editing.price),
+    // Produto sem a coluna (base antiga) é `un`.
+    unit_type: normalizeProductUnit(editing.unit_type),
     // `image_url` pode chegar nula/vazia quando o produto não tem foto.
     image_url: editing.image_url ?? "",
     is_active: editing.is_active,
@@ -254,23 +288,35 @@ export function ProductFormModal({
       return;
     }
 
+    // Unidade de medida: `un` (padrão) mantém quantidade inteira; peso/volume
+    // (`kg`, `g`, `l`, `ml`) aceita decimais até 3 casas.
+    const unitType = form.unit_type;
+
     // Estoque: quando o controle está desativado, o produto é ilimitado e a
-    // quantidade é normalizada para 0.
+    // quantidade é normalizada para 0. Em `kg`/`l` o estoque aceita decimais
+    // (0,5 kg); nas demais unidades precisa ser inteiro.
     const trackStock = form.track_stock;
     let stockQuantity = 0;
     if (trackStock) {
-      const parsedStock = Number(form.stock_quantity);
+      const rawStock = form.stock_quantity.trim().replace(",", ".");
+      const parsedStock = Number(rawStock);
+      const decimalsOk = stockAllowsDecimals(unitType);
       if (
-        form.stock_quantity.trim() === "" ||
-        !Number.isInteger(parsedStock) ||
-        parsedStock < 0
+        rawStock === "" ||
+        !Number.isFinite(parsedStock) ||
+        parsedStock < 0 ||
+        (!decimalsOk && !Number.isInteger(parsedStock))
       ) {
         setError(
-          "Informe uma quantidade em estoque válida (inteiro maior ou igual a zero)."
+          decimalsOk
+            ? "Informe uma quantidade em estoque válida (número maior ou igual a zero)."
+            : "Informe uma quantidade em estoque válida (inteiro maior ou igual a zero)."
         );
         return;
       }
-      stockQuantity = parsedStock;
+      stockQuantity = decimalsOk
+        ? Math.round(parsedStock * 1000) / 1000
+        : parsedStock;
     }
 
     const payload = {
@@ -278,6 +324,7 @@ export function ProductFormModal({
       category_id: form.category_id || null,
       description: form.description.trim(),
       price,
+      unit_type: unitType,
       image_url: form.image_url.trim(),
       is_active: form.is_active,
       track_stock: trackStock,
@@ -414,7 +461,9 @@ export function ProductFormModal({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="p-price" className="mb-1.5 block text-sm font-semibold text-slate-800">
-                Preço (R$)
+                {form.unit_type === "un"
+                  ? "Preço (R$)"
+                  : `Preço por ${PRODUCT_UNIT_LABELS[form.unit_type]} (R$)`}
               </label>
               <input
                 id="p-price"
@@ -428,19 +477,44 @@ export function ProductFormModal({
               />
             </div>
             <div>
-              <label htmlFor="p-status" className="mb-1.5 block text-sm font-semibold text-slate-800">
-                Status
+              <label htmlFor="p-unit" className="mb-1.5 block text-sm font-semibold text-slate-800">
+                Unidade de medida
               </label>
               <select
-                id="p-status"
-                value={form.is_active ? "disponivel" : "pausado"}
-                onChange={(e) => set({ is_active: e.target.value === "disponivel" })}
+                id="p-unit"
+                value={form.unit_type}
+                onChange={(e) =>
+                  set({ unit_type: normalizeProductUnit(e.target.value) })
+                }
                 className={inputClass}
               >
-                <option value="disponivel">Disponível</option>
-                <option value="pausado">Pausado (esgotado)</option>
+                {/* `value` é a sigla salva no banco; o texto exibido é o nome
+                    por extenso com a sigla entre parênteses. */}
+                {PRODUCT_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {PRODUCT_UNIT_FULL_LABELS[unit]}
+                  </option>
+                ))}
               </select>
+              <p className="mt-1 text-xs text-slate-500">
+                {UNIT_HINTS[form.unit_type]}
+              </p>
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="p-status" className="mb-1.5 block text-sm font-semibold text-slate-800">
+              Status
+            </label>
+            <select
+              id="p-status"
+              value={form.is_active ? "disponivel" : "pausado"}
+              onChange={(e) => set({ is_active: e.target.value === "disponivel" })}
+              className={inputClass}
+            >
+              <option value="disponivel">Disponível</option>
+              <option value="pausado">Pausado (esgotado)</option>
+            </select>
           </div>
 
           {/* Controle de estoque: desativado = ilimitado; ativado = quantidade. */}
@@ -483,13 +557,21 @@ export function ProductFormModal({
                   className="mb-1.5 block text-sm font-semibold text-slate-800"
                 >
                   Quantidade em estoque
+                  {form.unit_type !== "un" && (
+                    <span className="font-normal text-slate-500">
+                      {" "}
+                      ({PRODUCT_UNIT_LABELS[form.unit_type]})
+                    </span>
+                  )}
                 </label>
                 <input
                   id="p-stock"
                   type="number"
                   min={0}
-                  step={1}
-                  inputMode="numeric"
+                  step={quantityStep(form.unit_type)}
+                  inputMode={
+                    stockAllowsDecimals(form.unit_type) ? "decimal" : "numeric"
+                  }
                   value={form.stock_quantity}
                   onChange={(e) => set({ stock_quantity: e.target.value })}
                   placeholder="0"

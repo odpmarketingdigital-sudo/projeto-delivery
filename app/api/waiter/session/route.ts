@@ -161,7 +161,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Nenhum PIN de garçom cadastrado. Peça ao responsável para definir o PIN em Configurações › Modo garçom.",
+          "Nenhum PIN de garçom cadastrado. Peça ao responsável para definir o PIN do modo garçom.",
       },
       { status: 400 }
     );

@@ -23,6 +23,11 @@ import { paymentMethodLabel } from "@/lib/paymentLabels";
 import { returnInstructionLines } from "@/lib/returnFee";
 import { pdvServiceChannelLabel } from "@/lib/pdv";
 import { STORE_TIME_ZONE } from "@/lib/openingHours";
+import {
+  lineTotalOf,
+  normalizeProductUnit,
+  normalizeQuantity,
+} from "@/lib/units";
 
 /**
  * Fila de impressão ESC/POS (`public.print_jobs`).
@@ -246,11 +251,14 @@ function mapOrderItems(raw: unknown, showPrices: boolean): EscPosItem[] {
     if (!item) continue;
     const name = readString(item.name, 120);
     if (!name) continue;
-    const quantity = Math.max(1, Math.floor(readNumber(item.quantity, 1)));
+    // Unidade gravada no pedido (`un` nos pedidos anteriores à migração): a
+    // quantidade é decimal em peso/volume e inteira em `un`.
+    const unitType = normalizeProductUnit(item.unit_type);
+    const quantity = normalizeQuantity(item.quantity, unitType) ?? 1;
     const unitPrice = Math.max(0, readNumber(item.unit_price, 0));
     const lineTotal = Math.max(
       0,
-      readNumber(item.line_total, unitPrice * quantity)
+      readNumber(item.line_total, lineTotalOf(unitPrice, quantity))
     );
     const rawAddons = Array.isArray(item.addons) ? item.addons : [];
     const addons = rawAddons
@@ -282,6 +290,7 @@ function mapOrderItems(raw: unknown, showPrices: boolean): EscPosItem[] {
     items.push({
       name,
       quantity,
+      unitType,
       unitPrice,
       lineTotal,
       addons,

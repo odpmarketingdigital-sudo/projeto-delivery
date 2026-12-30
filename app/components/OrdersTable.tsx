@@ -11,6 +11,7 @@ import {
   orderStatusLabelForChannel,
 } from "@/lib/orderStatus";
 import { STORE_TIME_ZONE } from "@/lib/openingHours";
+import { countAsItems, normalizeProductUnit } from "@/lib/units";
 
 interface OrdersTableProps {
   orders: PanelOrder[];
@@ -51,7 +52,12 @@ function formatTime(iso: string): string {
 }
 
 function itemsLabel(order: PanelOrder): string {
-  const count = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  // Peso/volume conta como 1 item (nunca "3,5 itens").
+  const count = order.items.reduce(
+    (sum, item) =>
+      sum + countAsItems(item.quantity, normalizeProductUnit(item.unit_type)),
+    0
+  );
   if (count === 0) return "—";
   return `${count} item${count > 1 ? "s" : ""}`;
 }

@@ -19,6 +19,7 @@ import {
   type TableSession,
   type TableSessionOrder,
 } from "@/lib/types";
+import { formatQuantityLabel, normalizeProductUnit } from "@/lib/units";
 
 /**
  * Gaveta da COMANDA de uma mesa (`/painel/mesas`).
@@ -230,7 +231,11 @@ function TableComandaReceipt({
               >
                 <div className="flex justify-between gap-2">
                   <span>
-                    {item.quantity}x {item.name}
+                    {formatQuantityLabel(
+                      Number(item.quantity) || 0,
+                      normalizeProductUnit(item.unit_type)
+                    )}{" "}
+                    {item.name}
                   </span>
                   <span>{currency(item.line_total)}</span>
                 </div>
@@ -498,7 +503,11 @@ export function TableComandaDrawer({
                             className="flex items-start justify-between gap-2 text-[11px] text-slate-600"
                           >
                             <span className="min-w-0">
-                              {item.quantity}x {item.name}
+                              {formatQuantityLabel(
+                                Number(item.quantity) || 0,
+                                normalizeProductUnit(item.unit_type)
+                              )}{" "}
+                              {item.name}
                               {item.notes && (
                                 <span className="block pl-3 text-[10px] text-slate-400">
                                   Obs: {item.notes}

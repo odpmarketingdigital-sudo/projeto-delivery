@@ -39,6 +39,7 @@ import { SettingsSwitchRow } from "../components/SettingsSwitchRow";
 import { SettingsToast } from "../components/SettingsToast";
 import { useEstablishmentSettings } from "../components/useEstablishmentSettings";
 import { useUnsavedChangesGuard } from "../components/useUnsavedChangesGuard";
+import { ServiceFeeCard } from "../ServiceFeeCard";
 
 /**
  * Página **Pagamentos** (`/painel/configuracoes/pagamentos`).
@@ -51,14 +52,20 @@ import { useUnsavedChangesGuard } from "../components/useUnsavedChangesGuard";
  *    entrega (maquininha);
  *  - **Cartão de Crédito / Débito**: bandeiras aceitas na entrega, por tipo.
  *
+ * Desde a remoção da tela **Salão** (`/painel/configuracoes/salao`, hoje só um
+ * redirect para cá), a página também abriga a **Taxa de garçom**
+ * (`ServiceFeeCard`) — percentual sugerido no recebimento da conta de mesa.
+ *
  * A **taxa de retorno (pagamento na entrega)** — valor cobrado quando o
  * entregador leva a maquininha ou recebe dinheiro — saiu desta página e vive em
  * `/painel/configuracoes/entrega`, junto das regras de entrega; aqui fica só um
  * aviso discreto apontando para lá.
  *
- * Todos os blocos são gravados por `PUT /api/establishment` num único request
- * (barra sticky), enviando apenas os blocos alterados. O rascunho guarda o id
- * da loja de origem e é descartado ao trocar de estabelecimento.
+ * Os blocos desta página (Pix, vale-refeição e bandeiras) são gravados por
+ * `PUT /api/establishment` num único request (barra sticky), enviando apenas os
+ * blocos alterados. O rascunho guarda o id da loja de origem e é descartado ao
+ * trocar de estabelecimento. A **Taxa de garçom** é a exceção: o card cuida do
+ * próprio salvamento em `PUT /api/establishment/service-fee`.
  */
 
 /** Inputs dos campos do Pix (chave, recebedor e cidade). */
@@ -527,7 +534,7 @@ export function ConfiguracoesPagamentos() {
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 overflow-x-hidden p-4 sm:p-6 lg:p-8">
         <SettingsPageHeader
           title="Pagamentos"
-          description="Pix Direto (recebimento na sua chave), vale-refeição e cartão na entrega. Cada bloco é salvo junto, pelo botão da barra inferior."
+          description="Pix Direto (recebimento na sua chave), vale-refeição, cartão na entrega e taxa de garçom do salão."
         >
           {isSuperAdmin && (
             <SettingsEstablishmentSelect
@@ -1022,6 +1029,15 @@ export function ConfiguracoesPagamentos() {
                 uma bandeira aceita por você.
               </p>
             </SettingsCard>
+
+            {/* Taxa de garçom — percentual sugerido no recebimento da conta de
+                mesa. Veio da antiga tela Salão (`/painel/configuracoes/salao`,
+                hoje só um redirect para cá). O switch "Cobrar taxa de garçom"
+                fica no modal de recebimento (Mesas e PDV) e decide, pagamento a
+                pagamento, se a taxa entra ou não. O card tem salvamento próprio
+                (`PUT /api/establishment/service-fee`), por isso não participa da
+                barra sticky desta página. */}
+            {selectedId && <ServiceFeeCard establishmentId={selectedId} />}
           </>
         )}
       </main>

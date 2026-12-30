@@ -37,7 +37,6 @@ export type PanelPage =
   | "config-horario"
   | "config-entrega"
   | "config-pagamentos"
-  | "config-salao"
   | "config-impressao"
   | "config-equipe"
   | "perfil"
@@ -217,13 +216,6 @@ export const STORE_NAV: NavNode[] = [
         href: "/painel/configuracoes/pagamentos",
         label: "Pagamentos",
         icon: "card",
-      },
-      {
-        kind: "item",
-        page: "config-salao",
-        href: "/painel/configuracoes/salao",
-        label: "Salão",
-        icon: "waiter",
       },
       {
         kind: "item",
@@ -421,7 +413,6 @@ function resolveSettingsPage(pathname: string): PanelPage {
     return "config-entrega";
   if (pathname.startsWith("/painel/configuracoes/pagamentos"))
     return "config-pagamentos";
-  if (pathname.startsWith("/painel/configuracoes/salao")) return "config-salao";
   if (pathname.startsWith("/painel/configuracoes/impressao"))
     return "config-impressao";
   if (pathname.startsWith("/painel/configuracoes/equipe"))

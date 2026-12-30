@@ -109,6 +109,14 @@ import {
   returnInstructionLines,
 } from "@/lib/returnFee";
 import { isPartnerDeliveryActive } from "@/lib/partnerDelivery";
+import {
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+  normalizeQuantity,
+  PRODUCT_UNIT_LABELS,
+  type ProductUnit,
+} from "@/lib/units";
 
 /** Linha de `products` usada no recálculo dos itens do pedido. */
 type OrderProductRow = {
@@ -119,6 +127,8 @@ type OrderProductRow = {
   category_id?: string | null;
   /** Coluna nova (migração 20261111000001); ausente em bases legadas. */
   allow_half_half?: boolean | null;
+  /** Unidade de medida (migração 20261227000001); ausente em bases legadas. */
+  unit_type?: string | null;
 };
 
 /**
@@ -862,9 +872,12 @@ export async function POST(request: Request) {
   };
 
   let { data: productRows, error: productsError } = await fetchOrderProducts(
-    "id, name, price, is_active, category_id, allow_half_half"
+    "id, name, price, is_active, category_id, allow_half_half, unit_type"
   );
-  if (productsError && /allow_half_half/i.test(productsError.message ?? "")) {
+  if (
+    productsError &&
+    /allow_half_half|unit_type/i.test(productsError.message ?? "")
+  ) {
     ({ data: productRows, error: productsError } = await fetchOrderProducts(
       "id, name, price, is_active, category_id"
     ));
@@ -929,6 +942,8 @@ export async function POST(request: Request) {
     product_id: string;
     name: string;
     quantity: number;
+    /** Unidade de medida no momento do pedido (`un`/`kg`/`g`/`l`/`ml`). */
+    unit_type: ProductUnit;
     unit_price: number;
     line_total: number;
     addons: Array<{ id: string; name: string; price: number }>;
@@ -949,10 +964,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const quantity = Math.floor(Number(item.quantity));
-    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 99) {
+    // Unidade de medida do cadastro (`un` é o padrão das bases legadas).
+    const unitType = normalizeProductUnit(product.unit_type);
+    // `quantidade` é decimal para peso/volume (kg/g/l/ml) e inteira para
+    // contáveis (`un`) — `normalizeQuantity` devolve `null` no que não serve.
+    const quantity = normalizeQuantity(item.quantity, unitType);
+    if (quantity === null || quantity > maxQuantityFor(unitType)) {
       return NextResponse.json(
-        { error: `Quantidade inválida para "${product.name}".` },
+        {
+          error:
+            unitType === "un"
+              ? `Quantidade inválida para "${product.name}".`
+              : `Quantidade inválida para "${product.name}" (informe em ${PRODUCT_UNIT_LABELS[unitType]}, até ${maxQuantityFor(unitType)}).`,
+        },
         { status: 400 }
       );
     }
@@ -1069,14 +1093,17 @@ export async function POST(request: Request) {
       halfHalf = toHalfHalfSelection(flavors);
     }
 
-    const unitPrice = basePrice + addonsPrice;
-    const lineTotal = unitPrice * quantity;
+    const unitPrice = roundCurrency(basePrice + addonsPrice);
+    // `lineTotalOf` arredonda o produto preço × quantidade decimal (kg/l) para
+    // duas casas — o total da linha é sempre em centavos.
+    const lineTotal = lineTotalOf(unitPrice, quantity);
     subtotal += lineTotal;
 
     orderItems.push({
       product_id: product.id,
       name: displayName,
       quantity,
+      unit_type: unitType,
       unit_price: unitPrice,
       line_total: lineTotal,
       addons: selectedAddons,
@@ -1478,10 +1505,14 @@ export async function POST(request: Request) {
     }
 
     for (const { product, quantity } of groupedRewards.values()) {
+      // O prêmio é sempre contado em UNIDADES (1 escolha = 1 item grátis):
+      // mesmo que o produto seja vendido por peso/volume, a linha do prêmio
+      // entra como `un` para não sugerir "1,5 kg de graça".
       orderItems.push({
         product_id: product.id,
         name: `${product.name} (prêmio fidelidade)`,
         quantity,
+        unit_type: "un",
         unit_price: 0,
         line_total: 0,
         addons: [],

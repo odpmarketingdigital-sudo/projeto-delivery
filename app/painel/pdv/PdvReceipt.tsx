@@ -3,6 +3,12 @@
 import { createPortal } from "react-dom";
 import { paymentMethodLabel } from "@/lib/paymentLabels";
 import { formatPdvCurrency, pdvServiceChannelLabel } from "@/lib/pdv";
+import {
+  formatQuantityLabel,
+  lineTotalOf,
+  normalizeProductUnit,
+  type ProductUnit,
+} from "@/lib/units";
 
 /**
  * Cupom **não fiscal** da venda de balcão (`/painel/pdv`).
@@ -24,7 +30,9 @@ import { formatPdvCurrency, pdvServiceChannelLabel } from "@/lib/pdv";
 export interface PdvReceiptLine {
   name: string;
   quantity: number;
-  /** Preço unitário já com os adicionais somados. */
+  /** Unidade de medida do produto (`un` por padrão; kg/l/g/ml aceitam decimais). */
+  unitType: ProductUnit;
+  /** Preço unitário (por unidade de medida) já com os adicionais somados. */
   unitPrice: number;
   addons: Array<{ name: string; price: number }>;
   /** "Meio Calabresa / Meio Frango" (null = item inteiro). */
@@ -138,14 +146,23 @@ export function PdvReceipt({ data, establishmentName }: PdvReceiptProps) {
       )}
       <div className="my-1 border-t border-dashed border-black" />
 
-      {data.lines.map((line, index) => (
+      {data.lines.map((line, index) => {
+        const unit = normalizeProductUnit(line.unitType);
+        return (
         <div key={`${line.name}-${index}`} className="mb-1">
           <div className="flex justify-between gap-2">
             <span>
-              {line.quantity}x {line.name}
+              {formatQuantityLabel(line.quantity, unit)} {line.name}
             </span>
-            <span>{formatPdvCurrency(line.unitPrice * line.quantity)}</span>
+            <span>
+              {formatPdvCurrency(lineTotalOf(line.unitPrice, line.quantity))}
+            </span>
           </div>
+          {unit !== "un" && (
+            <p className="text-[9pt]">
+              {formatPdvCurrency(line.unitPrice)} / {unit}
+            </p>
+          )}
           {line.halfHalfLabel && (
             <p className="text-[9pt]">{line.halfHalfLabel}</p>
           )}
@@ -166,7 +183,8 @@ export function PdvReceipt({ data, establishmentName }: PdvReceiptProps) {
             </p>
           )}
         </div>
-      ))}
+        );
+      })}
 
       <div className="my-1 border-t border-dashed border-black" />
       <div className="flex justify-between">

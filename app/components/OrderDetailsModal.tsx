@@ -13,6 +13,12 @@ import {
 import { createPortal } from "react-dom";
 import type { OrderStatus, PanelOrder } from "@/lib/types";
 import {
+  formatQuantityLabel,
+  formatUnitPrice,
+  normalizeProductUnit,
+  unitPriceSuffix,
+} from "@/lib/units";
+import {
   canCancelOrder,
   nextOrderStatusForOrder,
   ORDER_STATUS_META,
@@ -200,11 +206,18 @@ function ThermalReceipt({
         <div key={`${item.product_id ?? item.name}-${index}`} className="mt-1">
           <div className="flex justify-between gap-2">
             <span>
-              {item.quantity}x {item.name}
+              {formatQuantityLabel(
+                item.quantity,
+                normalizeProductUnit(item.unit_type)
+              )}{" "}
+              {item.name}
             </span>
             <span>{formatBRL(item.line_total)}</span>
           </div>
-          <p className="text-[9pt]">UN: {formatBRL(item.unit_price)}</p>
+          <p className="text-[9pt]">
+            UN: {formatBRL(item.unit_price)}
+            {unitPriceSuffix(normalizeProductUnit(item.unit_type))}
+          </p>
           {item.addons?.map((addon, addonIndex) => (
             <div
               key={`${addon.id}-${addonIndex}`}
@@ -835,10 +848,19 @@ export function OrderDetailsModal({
                           <div className="flex items-start justify-between gap-4">
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900">
-                                {item.quantity}× {item.name}
+                                {formatQuantityLabel(
+                                  item.quantity,
+                                  normalizeProductUnit(item.unit_type)
+                                )}{" "}
+                                {item.name}
                               </p>
                               <p className="mt-0.5 text-xs text-slate-600">
-                                {formatBRL(item.unit_price)} / unidade
+                                {normalizeProductUnit(item.unit_type) === "un"
+                                  ? `${formatBRL(item.unit_price)} / unidade`
+                                  : formatUnitPrice(
+                                      item.unit_price,
+                                      normalizeProductUnit(item.unit_type)
+                                    )}
                               </p>
                               {item.addons && item.addons.length > 0 && (
                                 <ul className="mt-2 space-y-1">

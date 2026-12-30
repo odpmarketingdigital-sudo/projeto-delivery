@@ -2,6 +2,7 @@ import type { PixKeyType } from "./pix/brcode";
 import type { DeliveryType } from "./delivery";
 import type { PrintSettings } from "./printSettings";
 import type { SubscriptionStatus } from "./subscriptions";
+import type { ProductUnit } from "./units";
 
 export interface ProductOption {
   id: string;
@@ -69,11 +70,18 @@ export interface Product {
    * também tenham esta opção habilitada. O preço é o do sabor mais caro.
    */
   allow_half_half?: boolean;
+  /**
+   * Unidade de medida do produto (`un` | `kg` | `g` | `l` | `ml`, migração
+   * 20261227000001). Ausente = `un` (quantidade inteira, preço por unidade).
+   * Em peso/volume a `quantidade` é decimal e o preço é por unidade de medida.
+   */
+  unit_type?: ProductUnit;
 }
 
 export interface CartItem {
   id: string;
   productId: string;
+  /** Quantidade: inteira para `un`; decimal (até 3 casas) para peso/volume. */
   quantidade: number;
   selectedOptions: ProductOption[];
   notes?: string;
@@ -81,6 +89,11 @@ export interface CartItem {
   unitPrice: number;
   /** (preço base + adicionais) * quantidade */
   itemTotalPrice: number;
+  /**
+   * Snapshot da unidade de medida do produto (`un` | `kg` | `g` | `l` | `ml`).
+   * Ausente em itens antigos persistidos no navegador = `un`.
+   */
+  unitType?: ProductUnit;
   /**
    * Snapshot do produto no momento da adição ao carrinho (nome, preço base,
    * imagem, loja e categoria). Permite que a vitrine/checkout exibam o item
@@ -213,6 +226,10 @@ export interface TableSession {
   item_payments?: Array<{
     order_id: string;
     item_index: number | null;
+    /**
+     * Quantidade recebida do item: inteira para `un`, decimal (até 3 casas)
+     * para peso/volume — coluna `numeric(12,3)` desde a migração 20261227000002.
+     */
     quantity: number;
     amount: number;
   }>;
@@ -241,6 +258,11 @@ export interface TableSession {
 export interface PublicTableOrderItem {
   name: string;
   quantity: number;
+  /**
+   * Unidade de medida do item (`un` | `kg` | `g` | `l` | `ml`). Ausente em
+   * pedidos anteriores à migração 20261227000001 = `un`.
+   */
+  unit_type?: ProductUnit;
   line_total: number;
   /** Nomes dos adicionais escolhidos (vazio quando o item não tem adicionais). */
   addons: string[];
@@ -293,9 +315,15 @@ export function normalizeRestaurantTableStatus(
 export interface PanelOrderItem {
   product_id?: string;
   name: string;
+  /** Inteira para `un`; decimal (até 3 casas) para peso/volume. */
   quantity: number;
   unit_price: number;
   line_total: number;
+  /**
+   * Snapshot da unidade de medida no momento do pedido (`un` | `kg` | `g` |
+   * `l` | `ml`). Ausente em pedidos antigos = `un`.
+   */
+  unit_type?: ProductUnit;
   addons?: Array<{ id: string; name: string; price: number }>;
   notes?: string;
   /** Detalhes do item "meio a meio" (quando aplicável). */
@@ -856,6 +884,13 @@ export interface MenuProduct {
    * preço é o do sabor mais caro.
    */
   allow_half_half?: boolean;
+  /**
+   * Unidade de medida (`un` | `kg` | `g` | `l` | `ml`, migração
+   * 20261227000001). Ausente em bases antigas = `un`: quantidade inteira e
+   * preço por unidade. Em peso/volume a quantidade é decimal e `price` é por
+   * unidade de medida (ex.: R$ 69,90/kg).
+   */
+  unit_type?: ProductUnit;
   /** Ordem de exibição (tolerante a nulo; ver `lib/menuOrder.ts`). */
   position: number | null;
   /** Alias alternativo de ordenação, quando a base usa `sort_order`. */

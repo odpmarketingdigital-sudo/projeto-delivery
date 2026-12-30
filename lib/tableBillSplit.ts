@@ -1,5 +1,10 @@
 import type { TableSessionOrder } from "@/lib/types";
 import type { InStorePaymentMethod } from "@/lib/paymentLabels";
+import {
+  normalizeProductUnit,
+  normalizeQuantity,
+  type ProductUnit,
+} from "@/lib/units";
 
 /**
  * Regras de conta compartilhada entre a gaveta da comanda (`/painel/mesas`) e o
@@ -20,9 +25,13 @@ export interface TableBillItem {
   orderId: string;
   orderLabel: string;
   name: string;
+  /** Quantidade total do item: decimal (kg/l) ou inteira (`un`). */
   quantity: number;
+  /** Unidade de medida gravada no pedido (`un` para pedidos antigos). */
+  unitType: ProductUnit;
+  /** Preço por unidade de medida. */
   unitPrice: number;
-  /** Quantidade ainda não paga (null quando a comanda não controla por item). */
+  /** Quantidade ainda não paga (decimal em peso/volume). */
   remaining: number;
   paid: boolean;
 }
@@ -108,7 +117,11 @@ export function buildBillItems(orders: TableSessionOrder[]): TableBillItem[] {
       (order.customer_name ?? "").trim() ||
       `Pedido ${order.id.slice(0, 6)}`;
     orderItems.forEach((item, index) => {
-      const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
+      // Unidade gravada no pedido (`un` para pedidos antigos). A quantidade é
+      // decimal em peso/volume e inteira em `un` — nada de `Math.floor`, que
+      // cobraria 1 kg inteiro de um item de 0,5 kg.
+      const unitType = normalizeProductUnit(item.unit_type);
+      const quantity = normalizeQuantity(item.quantity, unitType) ?? 1;
       const lineTotal = Number(item.line_total);
       const unitPrice = roundBillCurrency(
         Number.isFinite(lineTotal) && lineTotal > 0
@@ -121,6 +134,7 @@ export function buildBillItems(orders: TableSessionOrder[]): TableBillItem[] {
         orderLabel,
         name: item.name || "Item",
         quantity,
+        unitType,
         unitPrice,
         remaining: quantity,
         paid: false,
@@ -128,6 +142,22 @@ export function buildBillItems(orders: TableSessionOrder[]): TableBillItem[] {
     });
   }
   return items;
+}
+
+/**
+ * Quantidade escolhida para um item, dentro do que ainda falta receber.
+ *
+ * Aceita decimal (kg/l) na precisão da coluna (`numeric(12,3)`) e nunca passa
+ * do `remaining`; valores inválidos/negativos viram `0`. Em `un` a quantidade
+ * continua obrigatoriamente inteira (`normalizeQuantity` rejeita frações).
+ */
+function clampSelectedQuantity(
+  value: number | undefined,
+  item: TableBillItem
+): number {
+  const normalized = normalizeQuantity(value, item.unitType);
+  if (normalized === null) return 0;
+  return Math.min(item.remaining, normalized);
 }
 
 /**
@@ -159,10 +189,7 @@ export function computeBillCharge(input: {
   let sum = 0;
   for (const item of input.items) {
     const key = `${item.orderId}:${item.index}`;
-    const qty = Math.max(
-      0,
-      Math.min(item.remaining, Math.floor(input.selectedQuantities[key] ?? 0))
-    );
+    const qty = clampSelectedQuantity(input.selectedQuantities[key], item);
     sum += qty * item.unitPrice;
   }
   // O valor por item não é limitado ao saldo aqui: o modal precisa mostrar o
@@ -209,10 +236,7 @@ export function buildItemPayments(
   const payloads: TablePaymentPayload[] = [];
   for (const item of items) {
     const key = `${item.orderId}:${item.index}`;
-    const qty = Math.max(
-      0,
-      Math.min(item.remaining, Math.floor(selectedQuantities[key] ?? 0))
-    );
+    const qty = clampSelectedQuantity(selectedQuantities[key], item);
     if (qty <= 0) continue;
     payloads.push({
       order_id: item.orderId,

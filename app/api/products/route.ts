@@ -14,10 +14,13 @@ import type {
   MenuData,
   MenuProduct,
 } from "@/lib/types";
+import { normalizeProductUnit, readProductUnit } from "@/lib/units";
 
 /** Linha crua de `products` como vem do PostgREST (price pode ser string). */
-type ProductRow = Omit<MenuProduct, "price" | "category_name"> & {
+type ProductRow = Omit<MenuProduct, "price" | "category_name" | "unit_type"> & {
   price: number | string;
+  /** Unidade de medida (migração 20261227000001); ausente em bases antigas. */
+  unit_type?: string | null;
   sort_order?: number | null;
   /** Join opcional: `categories ( name )` quando usado no select. */
   categories?: { name?: string | null } | null;
@@ -25,11 +28,13 @@ type ProductRow = Omit<MenuProduct, "price" | "category_name"> & {
 
 /** Normaliza uma linha do banco para o tipo `MenuProduct` (price → number). */
 function mapProduct(row: ProductRow): MenuProduct {
-  const { categories, ...rest } = row;
+  const { categories, unit_type, ...rest } = row;
   return {
     ...rest,
     category_name: categories?.name ?? null,
     price: Number(row.price) || 0,
+    // Produto sem a coluna (base antiga) ou com valor desconhecido vira `un`.
+    unit_type: normalizeProductUnit(unit_type),
   };
 }
 
@@ -210,6 +215,8 @@ export async function POST(request: Request) {
     stock_quantity?: number | string;
     /** true = produto vendido meio a meio (2 sabores da mesma categoria). */
     allow_half_half?: boolean;
+    /** Unidade de medida: un (padrão) | kg | g | l | ml. */
+    unit_type?: string;
     sort_order?: number | string;
   };
   try {
@@ -270,6 +277,15 @@ export async function POST(request: Request) {
     );
   }
 
+  // Unidade de medida: ausente = `un` (payloads antigos continuam válidos).
+  const unitType = readProductUnit(body.unit_type);
+  if (!unitType) {
+    return NextResponse.json(
+      { error: "Informe uma unidade de medida válida (un, kg, g, l ou ml)." },
+      { status: 400 }
+    );
+  }
+
   const adminClient = createAdminClient();
 
   const categoryId = body.category_id?.trim() || null;
@@ -320,6 +336,7 @@ export async function POST(request: Request) {
       track_stock: trackStock,
       stock_quantity: trackStock ? stockQuantity : 0,
       allow_half_half: body.allow_half_half === true,
+      unit_type: unitType,
       sort_order,
     })
     .select("*, categories ( name )")
@@ -357,6 +374,8 @@ export async function PUT(request: Request) {
     stock_quantity?: number | string;
     /** true = produto vendido meio a meio (2 sabores da mesma categoria). */
     allow_half_half?: boolean;
+    /** Unidade de medida: un (padrão) | kg | g | l | ml. */
+    unit_type?: string;
     sort_order?: number | string;
   };
   try {
@@ -489,6 +508,16 @@ export async function PUT(request: Request) {
   }
   if (body.allow_half_half !== undefined) {
     patch.allow_half_half = Boolean(body.allow_half_half);
+  }
+  if (body.unit_type !== undefined) {
+    const unitType = readProductUnit(body.unit_type);
+    if (!unitType) {
+      return NextResponse.json(
+        { error: "Informe uma unidade de medida válida (un, kg, g, l ou ml)." },
+        { status: 400 }
+      );
+    }
+    patch.unit_type = unitType;
   }
   // Desativar o controle de estoque zera a quantidade (estoque ilimitado).
   if (patch.track_stock === false) {

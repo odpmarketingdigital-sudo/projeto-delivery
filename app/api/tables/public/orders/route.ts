@@ -12,6 +12,7 @@ import {
   type PublicTableOrder,
   type PublicTableOrderItem,
 } from "@/lib/types";
+import { normalizeProductUnit, normalizeQuantity } from "@/lib/units";
 
 /**
  * GET /api/tables/public/orders?slug=<slug>&code=<codigo>
@@ -58,6 +59,7 @@ interface PublicOrderRow {
 interface OrderItemRow {
   name?: unknown;
   quantity?: unknown;
+  unit_type?: unknown;
   line_total?: unknown;
   addons?: unknown;
   notes?: unknown;
@@ -96,12 +98,16 @@ function toPublicItems(value: unknown): PublicTableOrderItem[] {
     const item = entry as OrderItemRow;
     const name = typeof item.name === "string" ? item.name.trim() : "";
     if (!name) return [];
-    const quantity = Math.max(1, Math.trunc(toNumber(item.quantity, 1)));
+    // Unidade gravada no pedido (pedidos antigos → `un`); a quantidade é
+    // decimal para peso/volume e inteira apenas em `un`.
+    const unitType = normalizeProductUnit(item.unit_type);
+    const quantity = normalizeQuantity(item.quantity, unitType) ?? 1;
     const notes = typeof item.notes === "string" ? item.notes.trim() : "";
     return [
       {
         name,
         quantity,
+        unit_type: unitType,
         line_total: round(Math.max(0, toNumber(item.line_total))),
         addons: addonNames(item.addons),
         notes: notes || null,

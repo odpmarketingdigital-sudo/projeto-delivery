@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { normalizeOrderStatus } from "@/lib/types";
 import type { PanelOrder } from "@/lib/types";
+import { normalizeProductUnit, normalizeQuantity } from "@/lib/units";
 
 /**
  * GET /api/orders/customer?phone=xxx&establishment_id=xxx
@@ -210,10 +211,15 @@ function normalizeOrder(raw: unknown): PanelOrder | null {
 function normalizeItem(raw: unknown): PanelOrder["items"][0] {
   if (typeof raw !== "object" || raw === null) return { name: "Item", quantity: 1, unit_price: 0, line_total: 0 };
   const it = raw as Record<string, unknown>;
+  // Unidade gravada no pedido (pedidos antigos não têm o campo → `un`). A
+  // quantidade é decimal para peso/volume e inteira apenas em `un`.
+  const unitType = normalizeProductUnit(it.unit_type);
+  const quantity = normalizeQuantity(it.quantity, unitType) ?? 1;
   return {
     product_id: typeof it.product_id === "string" ? it.product_id : undefined,
     name: typeof it.name === "string" ? it.name : "Item",
-    quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+    quantity,
+    unit_type: unitType,
     unit_price: Number(it.unit_price) || 0,
     line_total: Number(it.line_total) || 0,
     addons: Array.isArray(it.addons)

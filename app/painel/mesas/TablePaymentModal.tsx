@@ -29,6 +29,14 @@ import {
   type TablePaymentMode,
 } from "@/lib/tableBillSplit";
 import type { RestaurantTable, TableSessionOrder } from "@/lib/types";
+import {
+  PRODUCT_UNIT_LABELS,
+  formatQuantity,
+  formatQuantityLabel,
+  normalizeProductUnit,
+  quantityStep,
+  unitPriceSuffix,
+} from "@/lib/units";
 import { SwitchToggle } from "../components/SwitchToggle";
 
 /**
@@ -286,11 +294,19 @@ export function TablePaymentModal({
   const paidOrders = orders.filter(isOrderPaid).length;
   const pendingOrders = orders.length - paidOrders;
 
-  function toggleItem(item: TableBillItem, delta: number) {
+  /**
+   * Soma (ou subtrai) um passo da unidade do item — 1 em `un`, 0,1 em kg/l.
+   * Em peso/volume o valor é arredondado na precisão da coluna
+   * (`numeric(12,3)`) e nunca passa do que ainda falta receber.
+   */
+  function toggleItem(item: TableBillItem, delta: 1 | -1) {
     const key = `${item.orderId}:${item.index}`;
+    const unit = normalizeProductUnit(item.unitType);
+    const step = quantityStep(unit);
     setSelectedQuantities((prev) => {
       const current = prev[key] ?? 0;
-      const next = Math.max(0, Math.min(item.remaining, current + delta));
+      const raw = Math.round((current + delta * step) * 1000) / 1000;
+      const next = Math.max(0, Math.min(item.remaining, raw));
       return { ...prev, [key]: next };
     });
   }
@@ -377,6 +393,11 @@ export function TablePaymentModal({
                   billItems.map((item) => {
                     const key = `${item.orderId}:${item.index}`;
                     const qty = selectedQuantities[key] ?? 0;
+                    const unit = normalizeProductUnit(item.unitType);
+                    const remainingLabel =
+                      unit === "un"
+                        ? `${formatQuantity(item.remaining, unit)} restante(s)`
+                        : `restam ${formatQuantityLabel(item.remaining, unit)}`;
                     return (
                       <div
                         key={key}
@@ -388,15 +409,15 @@ export function TablePaymentModal({
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-slate-800">
-                            {item.quantity}x {item.name}
+                            {formatQuantityLabel(item.quantity, unit)} {item.name}
                           </p>
                           <p className="text-[11px] text-slate-500">
                             {item.orderLabel} ·{" "}
                             {item.paid
                               ? "pago"
-                              : `${item.remaining} restante(s) · ${formatPdvCurrency(
+                              : `${remainingLabel} · ${formatPdvCurrency(
                                   item.unitPrice
-                                )}`}
+                                )}${unitPriceSuffix(unit)}`}
                           </p>
                         </div>
                         {!item.paid && (
@@ -409,8 +430,10 @@ export function TablePaymentModal({
                             >
                               −
                             </button>
-                            <span className="w-6 text-center text-sm font-bold tabular-nums">
-                              {qty}
+                            <span className="min-w-8 px-1 text-center text-sm font-bold tabular-nums">
+                              {unit === "un"
+                                ? formatQuantity(qty, unit)
+                                : `${formatQuantity(qty, unit)} ${PRODUCT_UNIT_LABELS[unit]}`}
                             </span>
                             <button
                               type="button"

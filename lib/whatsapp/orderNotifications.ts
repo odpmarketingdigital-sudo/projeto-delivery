@@ -31,6 +31,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizeOrderStatus } from "@/lib/types";
+import { normalizeProductUnit, normalizeQuantity } from "@/lib/units";
 import { loyaltyPointsLabel, type LoyaltyRewardMode } from "@/lib/loyalty";
 import { orderDeliveryType } from "@/lib/orderStatus";
 import { normalizeWhatsappInstanceName } from "@/lib/whatsappAssistant";
@@ -295,6 +296,8 @@ function toMessageItems(raw: unknown): WhatsAppOrderItem[] {
     const name = readText(record.name);
     if (!name) continue;
 
+    const unitType = normalizeProductUnit(record.unit_type);
+
     const addons = Array.isArray(record.addons)
       ? record.addons.flatMap((value) => {
           const addon = asRecord(value);
@@ -306,7 +309,10 @@ function toMessageItems(raw: unknown): WhatsAppOrderItem[] {
 
     items.push({
       name,
-      quantity: Math.max(1, Math.floor(toNumber(record.quantity) ?? 1)),
+      // Unidade gravada no pedido (`un` nos pedidos anteriores à migração): a
+      // quantidade é decimal em peso/volume e inteira em `un`.
+      quantity: normalizeQuantity(record.quantity, unitType) ?? 1,
+      unit_type: unitType,
       unit_price: toNumber(record.unit_price),
       line_total: toNumber(record.line_total),
       addons,

@@ -9,6 +9,7 @@ import { normalizeCardBrands } from "@/lib/cardBrands";
 import { isPixKeyType, normalizePixKey } from "@/lib/pix/brcode";
 import { isReturnFeeConfigured, normalizeReturnFeeSettings } from "@/lib/returnFee";
 import { isPartnerDeliveryActive } from "@/lib/partnerDelivery";
+import { normalizeProductUnit } from "@/lib/units";
 import type {
   Category,
   MenuAddon,
@@ -57,8 +58,10 @@ type EstablishmentRow = Partial<StorefrontInfo> & {
 };
 
 /** Linha crua de `products` (price pode vir string). */
-type ProductRow = Omit<MenuProduct, "price" | "category_name"> & {
+type ProductRow = Omit<MenuProduct, "price" | "category_name" | "unit_type"> & {
   price: number | string;
+  /** Unidade de medida (migração 20261227000001); ausente em bases antigas. */
+  unit_type?: string | null;
   categories?: { name?: string | null } | null;
 };
 
@@ -177,11 +180,13 @@ function mapEstablishment(
 
 /** Normaliza uma linha de `products` para `MenuProduct` (price → number). */
 function mapProduct(row: ProductRow): MenuProduct {
-  const { categories, ...rest } = row;
+  const { categories, unit_type, ...rest } = row;
   return {
     ...rest,
     category_name: categories?.name ?? null,
     price: toNumber(row.price),
+    // Produto sem a coluna (base antiga) ou com valor desconhecido vira `un`.
+    unit_type: normalizeProductUnit(unit_type),
   };
 }
 

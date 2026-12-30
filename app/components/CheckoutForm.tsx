@@ -7,6 +7,15 @@ import { useCart, type CartDeliveryAddress } from "@/context/CartContext";
 import type { StorefrontMenu } from "@/lib/types";
 import { halfHalfFlavorsLabel, withHalfHalfLabel } from "@/lib/halfHalf";
 import { getProductImageUrl } from "@/lib/products/productImage";
+import {
+  countAsItems,
+  formatQuantityLabel,
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+} from "@/lib/units";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
 import { describeNextOpening, isStoreOpen } from "@/lib/openingHours";
 import { formatCep, formatTravelDuration, parseCep, type DeliveryQuote } from "@/lib/delivery";
 import {
@@ -1214,12 +1223,18 @@ export function CheckoutForm({ slug }: { slug?: string }) {
         if (typeof item.itemTotalPrice === "number") return acc + item.itemTotalPrice;
         const base = item.basePrice ?? 0;
         const unit = base + (item.selectedOptions ?? []).reduce((a, o) => a + o.price, 0);
-        return acc + unit * item.quantidade;
+        return acc + lineTotalOf(unit, item.quantidade);
       }, 0),
     [storeItems]
   );
+  // Contador agregado: peso/volume conta como 1 item (nunca "3,5 itens").
   const storeCount = useMemo(
-    () => storeItems.reduce((acc, item) => acc + item.quantidade, 0),
+    () =>
+      storeItems.reduce(
+        (acc, item) =>
+          acc + countAsItems(item.quantidade, normalizeProductUnit(item.unitType)),
+        0
+      ),
     [storeItems]
   );
 
@@ -1235,7 +1250,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
         const lineTotal =
           typeof item.itemTotalPrice === "number"
             ? item.itemTotalPrice
-            : unit * item.quantidade;
+            : lineTotalOf(unit, item.quantidade);
         // Miniatura do resumo: foto do snapshot ou ilustração padrão resolvida
         // pela categoria/nome do produto (fallback apenas visual).
         const imageSrc = getProductImageUrl({
@@ -1243,7 +1258,9 @@ export function CheckoutForm({ slug }: { slug?: string }) {
           categoryName: item.categoryName,
           productName: item.productName,
         });
-        return { item, unit, lineTotal, imageSrc };
+        // Unidade de medida gravada no item (peso/volume = quantidade decimal).
+        const itemUnit = normalizeProductUnit(item.unitType);
+        return { item, unit, lineTotal, imageSrc, itemUnit };
       }),
     [checkoutItems]
   );
@@ -2132,9 +2149,11 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
                 })()
               : undefined,
-          items: lines.map(({ item, unit, lineTotal }) => ({
+          items: lines.map(({ item, unit, lineTotal, itemUnit }) => ({
             productId: item.productId,
+            // Peso/volume: decimal; a API revalida contra o `unit_type` do produto.
             quantity: item.quantidade,
+            unit_type: itemUnit,
             addonIds: (item.selectedOptions ?? []).map((o) => o.id),
             // Meio a meio: a API revalida os 2 sabores e recalcula o preço
             // (sabor mais caro) no servidor — nunca confia no total do cliente.
@@ -2486,6 +2505,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
         return {
           name: withHalfHalfLabel(item.productName, item.halfHalfFlavors),
           quantity: item.quantidade,
+          unit_type: normalizeProductUnit(item.unitType),
           unit_price: priceOnRequest ? null : item.unitPrice,
           line_total: priceOnRequest ? null : item.itemTotalPrice,
           price_on_request: priceOnRequest,
@@ -2725,7 +2745,7 @@ export function CheckoutForm({ slug }: { slug?: string }) {
             </h2>
 
             <ul className="mt-4 flex flex-col gap-3">
-              {lines.map(({ item, lineTotal, unit, imageSrc }) => (
+              {lines.map(({ item, lineTotal, unit, imageSrc, itemUnit }) => (
                 <li key={item.id} className="flex items-start gap-3">
                   <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-gray-100 dark:bg-gray-700/60">
                     {imageSrc && (
@@ -2744,37 +2764,25 @@ export function CheckoutForm({ slug }: { slug?: string }) {
                       {item.productName ?? "Produto"}
                     </p>
                     <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                      {item.quantidade} × {formatBRL(unit)}
+                      {itemUnit === "un"
+                        ? `${item.quantidade} × ${formatBRL(unit)}`
+                        : `${formatQuantityLabel(item.quantidade, itemUnit)} × ${formatUnitPrice(unit, itemUnit)}`}
                     </p>
-                    {/* Ajuste de quantidade da linha no carrinho */}
-                    <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-700/60">
-                      <button
-                        type="button"
-                        aria-label={`Diminuir a quantidade de ${item.productName ?? "item"}`}
-                        onClick={() =>
-                          setLineQuantity(item.id, item.quantidade - 1)
-                        }
-                        className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-xs font-bold leading-none text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-gray-900 dark:bg-gray-800 dark:text-gray-200"
-                      >
-                        −
-                      </button>
-                      <span
-                        aria-live="polite"
-                        aria-label={`Quantidade: ${item.quantidade}`}
-                        className="min-w-5 text-center text-xs font-bold tabular-nums text-gray-900 dark:text-white"
-                      >
-                        {item.quantidade}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Aumentar a quantidade de ${item.productName ?? "item"}`}
-                        onClick={() =>
-                          setLineQuantity(item.id, item.quantidade + 1)
-                        }
-                        className="flex h-6 w-6 items-center justify-center rounded-md bg-gray-900 text-xs font-bold leading-none text-white transition hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-900 dark:bg-yellow-400 dark:text-gray-950"
-                      >
-                        +
-                      </button>
+                    {/* Ajuste de quantidade da linha no carrinho: campo
+                        editável + botões de passo (`−`/`+`). */}
+                    <div className="mt-1.5 inline-flex items-center rounded-lg bg-gray-100 p-0.5 dark:bg-gray-700/60">
+                      <QuantityStepper
+                        unit={itemUnit}
+                        value={item.quantidade}
+                        onChange={(next) => {
+                          // Texto ainda inválido: mantém a última quantidade.
+                          if (next !== null) setLineQuantity(item.id, next);
+                        }}
+                        max={maxQuantityFor(itemUnit)}
+                        itemLabel={item.productName ?? "item"}
+                        size="sm"
+                        tone="storefront"
+                      />
                     </div>
                     {item.halfHalfFlavors && item.halfHalfFlavors.length > 0 && (
                       <p className="mt-0.5 line-clamp-2 text-xs font-semibold text-amber-700 dark:text-amber-300">

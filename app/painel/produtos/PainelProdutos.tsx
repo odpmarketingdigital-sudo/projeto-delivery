@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { Category, MenuAddon, MenuAddonGroup, MenuData, MenuProduct } from "@/lib/types";
 import { compareByOrder } from "@/lib/menuOrder";
 import { getProductImageUrl } from "@/lib/products/productImage";
+import { formatUnitPrice, normalizeProductUnit } from "@/lib/units";
 import { useEstablishment } from "./useEstablishment";
 import { ProductFormModal } from "./ProductFormModal";
 import { ImportMenuModal } from "./ImportMenuModal";
@@ -11,11 +12,6 @@ import { CategoriesModal } from "./CategoriesModal";
 import { AddonsModal } from "./AddonsModal";
 import { DeleteProductModal } from "./DeleteProductModal";
 import { AdminHeader } from "../components/AdminHeader";
-
-/** Formata número como BRL (ex: 26.9 → "R$ 26,90"). */
-function formatBRL(value: number): string {
-  return `R$ ${Number(value).toFixed(2).replace(".", ",")}`;
-}
 
 /**
  * Foto exibida nas listagens do painel: a cadastrada pelo lojista ou a
@@ -614,7 +610,10 @@ export function PainelProdutos() {
                         {getCategoryName(product)}
                       </p>
                       <p className="mt-1 text-sm font-bold tabular-nums text-amber-600">
-                        {formatBRL(product.price)}
+                        {formatUnitPrice(
+                          product.price,
+                          normalizeProductUnit(product.unit_type)
+                        )}
                       </p>
                     </div>
                     <ActiveToggle
@@ -885,7 +884,7 @@ function ProductRow({
         </span>
       </td>
       <td className="px-5 py-3 font-bold tabular-nums text-amber-600">
-        {formatBRL(product.price)}
+        {formatUnitPrice(product.price, normalizeProductUnit(product.unit_type))}
       </td>
       <td className="px-5 py-3">
         <ActiveToggle active={product.is_active} onToggle={onToggle} />

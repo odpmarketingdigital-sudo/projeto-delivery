@@ -8,6 +8,7 @@
  */
 
 import { orderDeliveryType, type OrderDeliveryType } from "@/lib/orderStatus";
+import { normalizeProductUnit, normalizeQuantity } from "@/lib/units";
 import {
   normalizeCashReturnReason,
   returnDeliveryInstructions,
@@ -94,7 +95,13 @@ export interface OrderWebhookFlavor {
 export interface OrderWebhookItem {
   product_id: string | null;
   name: string;
+  /**
+   * Quantidade: inteira em `un`, decimal (até 3 casas) em `kg`/`g`/`l`/`ml`.
+   * O preço unitário é sempre POR unidade de medida (`unit_type`).
+   */
   quantity: number;
+  /** Unidade de medida do item (`un` quando o pedido não traz o campo). */
+  unit_type: string;
   unit_price: number;
   line_total: number;
   notes: string | null;
@@ -236,8 +243,14 @@ export function parseWebhookItems(value: unknown): OrderWebhookItem[] {
     const name = toText(record.name);
     if (!name) continue;
 
+    // Unidade de medida do item (`un` quando o pedido não traz o campo) — o
+    // `unit_price` continua sendo o valor POR unidade de medida e a quantidade
+    // é decimal em peso/volume (`1.5` = 1,5 kg) e inteira em `un`.
+    const unitType = normalizeProductUnit(record.unit_type);
     const quantityRaw = toNumber(record.quantity);
-    const quantity = quantityRaw !== null && quantityRaw > 0 ? quantityRaw : 1;
+    const quantity =
+      normalizeQuantity(quantityRaw, unitType) ??
+      (quantityRaw !== null && quantityRaw > 0 ? quantityRaw : 1);
     const unitPrice = toMoney(record.unit_price);
     const lineTotalRaw = toNumber(record.line_total);
 
@@ -288,6 +301,7 @@ export function parseWebhookItems(value: unknown): OrderWebhookItem[] {
       product_id: toText(record.product_id),
       name,
       quantity,
+      unit_type: unitType,
       unit_price: unitPrice,
       line_total: toMoney(lineTotalRaw ?? unitPrice * quantity),
       notes: toText(record.notes),

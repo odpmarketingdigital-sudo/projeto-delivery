@@ -23,6 +23,18 @@ import type {
   MenuProduct,
   ProductOption,
 } from "@/lib/types";
+import {
+  PRODUCT_UNIT_LABELS,
+  formatQuantity,
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  minQuantityFor,
+  normalizeProductUnit,
+  quantityStep,
+  type ProductUnit,
+} from "@/lib/units";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
 
 /**
  * Configuração de UM item do cardápio no lançamento feito pelo salão.
@@ -49,6 +61,8 @@ export interface InStoreOrderLine {
   /** Preço base unitário (meio a meio = sabor mais caro). */
   price: number;
   quantity: number;
+  /** Unidade de medida do produto (`un` = inteiro; peso/volume = decimal). */
+  unitType: ProductUnit;
   addonIds: string[];
   /** Snapshot dos adicionais (somente exibição; o servidor recobra). */
   addons: ProductOption[];
@@ -72,9 +86,6 @@ export interface InStoreProductModalProps {
   onConfirm: (line: InStoreOrderLine) => void;
   onClose: () => void;
 }
-
-/** Limite de quantidade por linha da comanda. */
-const MAX_QUANTITY = 99;
 
 /** Formata valores em R$. */
 function currency(value: number): string {
@@ -112,7 +123,14 @@ export function InStoreProductModal({
     return initial;
   });
   const [notes, setNotes] = useState("");
-  const [quantity, setQuantity] = useState(1);
+  // Unidade de medida do produto: `un` mantém quantidade inteira; kg/g/l/ml
+  // trabalham com decimais e preço por unidade de medida.
+  const unit = normalizeProductUnit(product.unit_type);
+  // `null` = o texto digitado no campo de quantidade ainda não é um valor
+  // válido (bloqueia o envio e exibe "—" no total do botão).
+  const [quantity, setQuantity] = useState<number | null>(() =>
+    minQuantityFor(unit)
+  );
   // Inteira (padrão) ou meio a meio — só aparece quando a loja habilitou.
   const [halfMode, setHalfMode] = useState<"whole" | "half">("whole");
   const [secondFlavorId, setSecondFlavorId] = useState<string | null>(null);
@@ -188,15 +206,28 @@ export function InStoreProductModal({
     0
   );
   const unitPrice = basePrice + addonsPrice;
-  const totalPrice = unitPrice * quantity;
+  // Total em tempo real a partir do que está digitado; `null` = inválido.
+  const totalPrice = quantity === null ? null : lineTotalOf(unitPrice, quantity);
+  const quantityInvalid = quantity === null;
 
-  // Estoque controlado limita a quantidade; sem controle vale o teto padrão.
+  // Estoque controlado limita a quantidade; sem controle vale o teto da unidade.
+  // Em peso/volume o estoque é arredondado para baixo no passo da unidade
+  // (estoque 0,55 kg com passo 0,1 → vende até 0,5 kg).
+  const unitCap = maxQuantityFor(unit);
+  const step = quantityStep(unit);
+  const minQuantity = minQuantityFor(unit);
   const stockQuantity =
     product.track_stock === true
-      ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
-      : MAX_QUANTITY;
-  const maxQuantity = Math.max(1, Math.min(MAX_QUANTITY, stockQuantity));
-  const soldOut = product.track_stock === true && stockQuantity <= 0;
+      ? unit === "un"
+        ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
+        : Math.max(0, Number(product.stock_quantity) || 0)
+      : unitCap;
+  const stockCap =
+    product.track_stock === true
+      ? Math.round(Math.floor(stockQuantity / step + 1e-9) * step * 1000) / 1000
+      : unitCap;
+  const maxQuantity = Math.max(minQuantity, Math.min(unitCap, stockCap));
+  const soldOut = product.track_stock === true && stockCap < minQuantity;
 
   const invalidGroups = groups.filter(
     (group) => (selection[group.id]?.length ?? 0) < groupMinSelect(group)
@@ -206,7 +237,7 @@ export function InStoreProductModal({
 
   const handleConfirm = () => {
     if (soldOut) return;
-    if (hasInvalidSelection) {
+    if (hasInvalidSelection || quantity === null) {
       setTriedSubmit(true);
       return;
     }
@@ -217,6 +248,7 @@ export function InStoreProductModal({
         : product.name,
       price: basePrice,
       quantity,
+      unitType: unit,
       addonIds: selectedOptions.map((option) => option.id),
       addons: selectedOptions,
       halfHalfFlavorIds: halfFlavors
@@ -246,7 +278,9 @@ export function InStoreProductModal({
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               {product.category_name ?? "Sem categoria"}
-              {productPrice > 0 ? ` · ${currency(productPrice)}` : ""}
+              {productPrice > 0
+                ? ` · ${formatUnitPrice(productPrice, unit)}`
+                : ""}
             </p>
           </div>
           <button
@@ -275,7 +309,7 @@ export function InStoreProductModal({
             <span className="ml-1 text-slate-900">
               {halfHalfInvalid
                 ? "Escolha o 2º sabor"
-                : currency(unitPrice)}
+                : formatUnitPrice(unitPrice, unit)}
             </span>
           </p>
           {allowHalfHalf && (
@@ -361,7 +395,7 @@ export function InStoreProductModal({
                   {product.name}
                 </span>
                 <span className="font-bold tabular-nums text-slate-500">
-                  {currency(productPrice)}
+                  {formatUnitPrice(productPrice, unit)}
                 </span>
               </div>
 
@@ -398,7 +432,10 @@ export function InStoreProductModal({
                           {companion.name}
                         </span>
                         <span className="font-bold tabular-nums text-slate-500">
-                          {currency(Number(companion.price) || 0)}
+                          {formatUnitPrice(
+                            Number(companion.price) || 0,
+                            normalizeProductUnit(companion.unit_type)
+                          )}
                         </span>
                       </label>
                     );
@@ -411,7 +448,7 @@ export function InStoreProductModal({
                   {halfHalfFlavorsLabel(halfFlavors)}
                   {halfHalfBasePrice === null
                     ? " · sabor sem preço definido"
-                    : ` · ${currency(halfHalfBasePrice)}`}
+                    : ` · ${formatUnitPrice(halfHalfBasePrice, unit)}`}
                 </p>
               )}
               {halfHalfInvalid && (
@@ -589,51 +626,55 @@ export function InStoreProductModal({
                   : "Selecione as opções obrigatórias para lançar o item."}
           </p>
         )}
-        <div className="flex items-center gap-3">
-          <div className="shrink-0">
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Qtd.
-            </span>
-            <div className="mt-1 flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label="Diminuir quantidade"
-                disabled={quantity <= 1}
-                onClick={() => setQuantity((value) => Math.max(1, value - 1))}
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-base font-bold leading-none text-slate-700 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                −
-              </button>
-              <span
-                aria-live="polite"
-                className="min-w-6 text-center text-sm font-bold tabular-nums text-slate-900"
-              >
-                {quantity}
-              </span>
-              <button
-                type="button"
-                aria-label="Aumentar quantidade"
-                disabled={quantity >= maxQuantity}
-                onClick={() =>
-                  setQuantity((value) => Math.min(maxQuantity, value + 1))
-                }
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-base font-bold leading-none text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                +
-              </button>
-            </div>
+        {quantityInvalid && (
+          <p
+            role={triedSubmit ? "alert" : "status"}
+            className={`mb-2 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+              triedSubmit ? "bg-red-50 text-red-600" : "bg-amber-50 text-amber-700"
+            }`}
+          >
+            {`Quantidade inválida. Informe um valor entre ${formatQuantity(
+              minQuantity,
+              unit
+            )} e ${formatQuantity(maxQuantity, unit)}${
+              unit === "un" ? "" : ` ${PRODUCT_UNIT_LABELS[unit]}`
+            }.`}
+          </p>
+        )}
+        <div className="flex items-end gap-3">
+          <div className="flex shrink-0 flex-col gap-1.5">
+            <label
+              htmlFor="in-store-item-quantity"
+              className="block text-[10px] font-bold uppercase tracking-wider text-slate-500"
+            >
+              Qtd.{unit === "un" ? "" : ` (${PRODUCT_UNIT_LABELS[unit]})`}
+            </label>
+            <QuantityStepper
+              id="in-store-item-quantity"
+              unit={unit}
+              value={quantity}
+              onChange={setQuantity}
+              min={minQuantity}
+              max={maxQuantity}
+              itemLabel={product.name}
+              showUnit={false}
+              size="xl"
+              disabled={soldOut}
+            />
           </div>
           <button
             type="button"
             onClick={handleConfirm}
             disabled={soldOut}
-            className="flex-1 rounded-xl bg-amber-500 px-3 py-3 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+            className="h-11 flex-1 whitespace-nowrap rounded-xl bg-amber-500 px-3 text-xs font-bold tabular-nums text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
           >
             {soldOut
               ? "Esgotado"
               : halfHalfInvalid
                 ? "Escolha o 2º sabor"
-                : `Adicionar à comanda · ${currency(totalPrice)}`}
+                : quantityInvalid
+                  ? "Adicionar à comanda · —"
+                  : `Adicionar à comanda · ${currency(totalPrice ?? 0)}`}
           </button>
         </div>
       </footer>

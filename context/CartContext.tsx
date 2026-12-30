@@ -16,6 +16,15 @@ import {
   sameHalfHalfFlavors,
 } from "@/lib/halfHalf";
 import { products } from "@/lib/mockData";
+import {
+  countAsItems,
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+  normalizeQuantity,
+  quantityStep,
+  type ProductUnit,
+} from "@/lib/units";
 
 const STORAGE_KEY = "@delivery:cart";
 
@@ -283,8 +292,35 @@ interface ItemSnapshot {
   imageUrl?: string;
   establishmentId?: string;
   categoryName?: string;
+  /** Unidade de medida do produto (`un` quando ausente). */
+  unitType?: ProductUnit | string | null;
   /** Sabores do item meio a meio (exatamente 2; o 1º é o próprio produto). */
   halfHalfFlavors?: HalfHalfFlavor[];
+}
+
+/**
+ * Snapshot herdado de uma linha já existente.
+ * Usado por `removeItem`/`setLineQuantity` para alterar só a quantidade sem
+ * perder nome, preço, imagem, meio a meio e unidade de medida.
+ */
+function itemSnapshot(item: CartItem): ItemSnapshot {
+  return {
+    productName: item.productName,
+    basePrice: item.basePrice,
+    imageUrl: item.imageUrl,
+    establishmentId: item.establishmentId,
+    categoryName: item.categoryName,
+    unitType: normalizeProductUnit(item.unitType),
+    halfHalfFlavors: item.halfHalfFlavors,
+  };
+}
+
+/**
+ * Soma duas quantidades da mesma unidade respeitando o teto (`99` em
+ * `un`/`kg`/`l`, `9999` em `g`/`ml`): estourou o teto → devolve o teto.
+ */
+function sumQuantity(a: number, b: number, unit: ProductUnit): number {
+  return normalizeQuantity(a + b, unit) ?? maxQuantityFor(unit);
 }
 
 function withTotals(
@@ -298,6 +334,9 @@ function withTotals(
   const normalizedHalfHalf = normalizeHalfHalfFlavors(
     snapshot?.halfHalfFlavors
   );
+  // `un` = inteiro; peso/volume = decimal até 3 casas (mesma regra do pedido).
+  const unitType = normalizeProductUnit(snapshot?.unitType);
+  const quantity = normalizeQuantity(quantidade, unitType) ?? 1;
   // O modelo atual exige que o próprio produto seja um dos sabores (ele é
   // sempre o 1º). Snapshots antigos, em que o produto era apenas o item
   // "pai", deixam de ser meio a meio e voltam a ser um item inteiro.
@@ -319,15 +358,18 @@ function withTotals(
   return {
     id: id ?? makeId(),
     productId,
-    quantidade,
+    quantidade: quantity,
     selectedOptions,
     notes: cleanNotes,
     unitPrice,
-    itemTotalPrice: unitPrice * quantidade,
+    // Regra única de preço: roundCurrency(unit_price * quantity) — vale também
+    // para peso/volume (0,5 kg × R$ 69,90 = R$ 34,95).
+    itemTotalPrice: lineTotalOf(unitPrice, quantity),
     // Snapshot persistido com o item — permite exibir nome/imagem/loja no
     // checkout sem recarregar o catálogo (e sem depender do mock).
     productName: snapshot?.productName ?? fallback?.nome,
     basePrice: base,
+    unitType,
     imageUrl: snapshot?.imageUrl ?? fallback?.image_url,
     establishmentId: snapshot?.establishmentId,
     categoryName: snapshot?.categoryName ?? fallback?.categoria,
@@ -342,7 +384,10 @@ function isValidCartItem(value: unknown): value is CartItem {
     quantidade?: unknown;
   };
   if (typeof item.productId !== "string" || !item.productId) return false;
-  if (typeof item.quantidade !== "number" || !Number.isInteger(item.quantidade) || item.quantidade <= 0) return false;
+  // Quantidade válida para a unidade: inteira em `un`, decimal (até 3 casas) em
+  // peso/volume e sempre dentro do teto da unidade.
+  const unitType = normalizeProductUnit(item.unitType);
+  if (normalizeQuantity(item.quantidade, unitType) === null) return false;
   // Item válido se: tem snapshot (produto real da vitrine) OU pertence ao
   // catálogo mock (itens antigos persistidos antes da migração).
   const hasSnapshot = typeof item.productName === "string" && item.productName.length > 0;
@@ -375,6 +420,8 @@ function migrateItem(raw: unknown): CartItem | null {
       typeof item.categoryName === "string" && item.categoryName
         ? item.categoryName
         : undefined,
+    // Itens antigos persistidos não têm `unitType`: cai em `un` (inteiro).
+    unitType: normalizeProductUnit(item.unitType),
     // Itens meio a meio persistidos: normaliza para exatamente 2 sabores
     // válidos (itens antigos/corrompidos viram um item comum).
     halfHalfFlavors: normalizeHalfHalfFlavors(item.halfHalfFlavors),
@@ -456,7 +503,10 @@ export interface AddCustomItemInput {
   productId: string;
   selectedOptions?: ProductOption[];
   notes?: string;
+  /** Inteira em `un`; decimal (até 3 casas) em `kg`/`g`/`l`/`ml`. */
   quantidade?: number;
+  /** Unidade de medida do produto (`un` quando ausente). */
+  unitType?: ProductUnit | string | null;
   /**
    * Snapshot do produto (recomendado para produtos reais da vitrine):
    * permite calcular totais e exibir o item no checkout sem consultar o
@@ -478,6 +528,8 @@ export interface AddCustomItemInput {
 
 const addCustomItem = (input: AddCustomItemInput) => {
   const halfHalfFlavors = normalizeHalfHalfFlavors(input.halfHalfFlavors);
+  // Unidade de medida: produto sem `unitType` é `un` (inteiro, preço por un).
+  const unitType = normalizeProductUnit(input.unitType);
   const snapshot: ItemSnapshot = {
     productName: input.productName?.trim() || undefined,
     basePrice:
@@ -487,6 +539,7 @@ const addCustomItem = (input: AddCustomItemInput) => {
     imageUrl: input.imageUrl?.trim() || undefined,
     establishmentId: input.establishmentId?.trim() || undefined,
     categoryName: input.categoryName?.trim() || undefined,
+    unitType,
     halfHalfFlavors,
   };
 
@@ -497,7 +550,8 @@ const addCustomItem = (input: AddCustomItemInput) => {
     productById.has(input.productId);
   if (!known) return;
 
-  const qty = input.quantidade && input.quantidade > 0 ? Math.min(99, Math.floor(input.quantidade)) : 1;
+  // `un` = inteiro; peso/volume = decimal até 3 casas, dentro do teto.
+  const qty = normalizeQuantity(input.quantidade ?? 1, unitType) ?? 1;
   const opts = normalizeOptions(input.selectedOptions);
   const notes = input.notes?.trim() ? input.notes.trim() : undefined;
   commit((current) => {
@@ -515,18 +569,11 @@ const addCustomItem = (input: AddCustomItemInput) => {
         item.id === existing.id
           ? withTotals(
               item.productId,
-              Math.min(99, item.quantidade + qty),
+              sumQuantity(item.quantidade, qty, unitType),
               item.selectedOptions ?? [],
               item.notes,
               item.id,
-              {
-                productName: item.productName,
-                basePrice: item.basePrice,
-                imageUrl: item.imageUrl,
-                establishmentId: item.establishmentId,
-                categoryName: item.categoryName,
-                halfHalfFlavors: item.halfHalfFlavors,
-              }
+              itemSnapshot(item)
             )
           : item
       );
@@ -536,6 +583,7 @@ const addCustomItem = (input: AddCustomItemInput) => {
 };
 
 const addItem = (product: Product, quantity?: number) => {
+  const unitType = normalizeProductUnit(product.unit_type);
   addCustomItem({
     productId: product.id,
     productName: product.nome,
@@ -543,39 +591,38 @@ const addItem = (product: Product, quantity?: number) => {
     imageUrl: product.image_url,
     establishmentId: product.establishmentId,
     categoryName: product.category ?? product.categoria,
-    // Quantidade escolhida pelo cliente no seletor do card (padrão: 1).
-    quantidade: quantity && quantity > 0 ? Math.floor(quantity) : 1,
+    unitType,
+    // Quantidade escolhida pelo cliente no modal do produto (padrão: 1).
+    quantidade: normalizeQuantity(quantity ?? 1, unitType) ?? 1,
   });
 };
 
 
 const removeItem = (productId: string) => {
   commit((current) => {
-    // Remove 1 unidade da última linha desse produto (compatível com ProductCard).
+    // Remove um passo da última linha desse produto (1 em `un`, 0,1 em `kg`/`l`,
+    // 1 g/ml nas unidades pequenas) — compatível com o botão − do ProductCard.
     const idx = [...current].map((i) => i.productId).lastIndexOf(productId);
     if (idx === -1) return current;
     const target = current[idx];
-    const next = current
-      .map((item) =>
-        item.id === target.id
-          ? withTotals(
-              item.productId,
-              item.quantidade - 1,
-              item.selectedOptions ?? [],
-              item.notes,
-              item.id,
-              {
-                productName: item.productName,
-                basePrice: item.basePrice,
-                imageUrl: item.imageUrl,
-                establishmentId: item.establishmentId,
-                categoryName: item.categoryName,
-                halfHalfFlavors: item.halfHalfFlavors,
-              }
-            )
-          : item
-      )
-      .filter((item) => item.quantidade > 0);
+    const unitType = normalizeProductUnit(target.unitType);
+    const step = quantityStep(unitType);
+    const next = current.flatMap((item) => {
+      if (item.id !== target.id) return [item];
+      const quantity = Math.round((item.quantidade - step) * 1000) / 1000;
+      // Abaixo do mínimo da unidade (ou zerou): a linha sai do carrinho.
+      if (normalizeQuantity(quantity, unitType) === null) return [];
+      return [
+        withTotals(
+          item.productId,
+          quantity,
+          item.selectedOptions ?? [],
+          item.notes,
+          item.id,
+          itemSnapshot(item)
+        ),
+      ];
+    });
     return next.length > 0 ? next : EMPTY_ITEMS;
   });
 };
@@ -593,35 +640,35 @@ const removeLine = (lineId: string) => {
  * Quantidades <= 0 removem a linha (comportamento equivalente a `removeLine`).
  */
 const setLineQuantity = (lineId: string, quantity: number) => {
-  const qty = Math.floor(quantity);
-  if (!Number.isFinite(qty) || qty <= 0) {
+  const current = loadFromStorage();
+  const target = current.find((item) => item.id === lineId);
+  if (!target) return;
+  const unitType = normalizeProductUnit(target.unitType);
+  // `un` continua inteiro (floor); peso/volume aceita decimal até 3 casas.
+  const raw = Number.isFinite(quantity) ? quantity : 0;
+  const candidate = unitType === "un" ? Math.floor(raw) : raw;
+  // Quantidades <= 0 removem a linha (comportamento equivalente a `removeLine`).
+  if (candidate <= 0) {
     removeLine(lineId);
     return;
   }
-  commit((current) => {
+  // Acima do teto da unidade, trava no teto (99 em `un`/`kg`/`l`).
+  const qty = normalizeQuantity(candidate, unitType) ?? maxQuantityFor(unitType);
+  commit((items) => {
     let changed = false;
-    const next = current
-      .map((item) => {
-        if (item.id !== lineId) return item;
-        changed = true;
-        return withTotals(
-          item.productId,
-          Math.min(99, qty),
-          item.selectedOptions ?? [],
-          item.notes,
-          item.id,
-          {
-            productName: item.productName,
-            basePrice: item.basePrice,
-            imageUrl: item.imageUrl,
-            establishmentId: item.establishmentId,
-            categoryName: item.categoryName,
-            halfHalfFlavors: item.halfHalfFlavors,
-          }
-        );
-      })
-      .filter((item) => item.quantidade > 0);
-    if (!changed) return current;
+    const next = items.map((item) => {
+      if (item.id !== lineId) return item;
+      changed = true;
+      return withTotals(
+        item.productId,
+        qty,
+        item.selectedOptions ?? [],
+        item.notes,
+        item.id,
+        itemSnapshot(item)
+      );
+    });
+    if (!changed) return items;
     return next.length > 0 ? next : EMPTY_ITEMS;
   });
 };
@@ -728,7 +775,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<CartContextValue>(() => {
-    const itemCount = items.reduce((acc, item) => acc + item.quantidade, 0);
+    // Peso/volume conta como 1 item para não exibir "3,5 itens" no badge.
+    const itemCount = items.reduce(
+      (acc, item) =>
+        acc + countAsItems(item.quantidade, normalizeProductUnit(item.unitType)),
+      0
+    );
     // (preço base + adicionais) * quantidade — usa itemTotalPrice já calculado.
     const total = items.reduce((acc, item) => {
       if (typeof item.itemTotalPrice === "number") return acc + item.itemTotalPrice;
@@ -740,7 +792,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
             ? (resolveHalfHalfBasePrice(item.halfHalfFlavors) ?? 0)
             : productById.get(item.productId)?.preco ?? 0;
       const unit = calcUnitPrice(base, item.selectedOptions ?? []);
-      return acc + unit * item.quantidade;
+      return acc + lineTotalOf(unit, item.quantidade);
     }, 0);
 
     return {
@@ -760,10 +812,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
       removeLine,
       setLineQuantity,
       clearCart,
+      // Soma das quantidades do produto no carrinho (decimal em peso/volume,
+      // arredondada à precisão de 3 casas para não exibir 0,30000000000000004).
       quantityOf: (productId: string) =>
-        items
-          .filter((item) => item.productId === productId)
-          .reduce((acc, item) => acc + item.quantidade, 0),
+        Math.round(
+          items
+            .filter((item) => item.productId === productId)
+            .reduce((acc, item) => acc + item.quantidade, 0) * 1000
+        ) / 1000,
     };
   }, [items, isHydrated, deliveryCep, deliveryAddress, orderType]);
 

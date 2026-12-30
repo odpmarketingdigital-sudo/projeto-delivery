@@ -25,6 +25,15 @@ import {
   withHalfHalfLabel,
 } from "@/lib/halfHalf";
 import { AddressAutocomplete } from "@/app/components/AddressAutocomplete";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
+import {
+  countAsItems,
+  formatQuantityLabel,
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+} from "@/lib/units";
 import {
   isGooglePlacesEnabled,
   type GooglePlaceAddress,
@@ -241,7 +250,8 @@ export function CartDrawer({
   );
 
   const itemCount = cartItems.reduce(
-    (acc, item) => acc + item.quantidade,
+    (acc, item) =>
+      acc + countAsItems(item.quantidade, normalizeProductUnit(item.unitType)),
     0
   );
   const subtotal = cartItems.reduce((acc, item) => {
@@ -255,7 +265,8 @@ export function CartDrawer({
           (sum, option) => sum + option.price,
           0
         );
-    return acc + unit * item.quantidade;
+    // Peso/volume: o total sai de unit_price × quantidade (decimal).
+    return acc + lineTotalOf(unit, item.quantidade);
   }, 0);
 
   // CEP devolvido pela busca automática (usado no link do modo catálogo).
@@ -608,10 +619,12 @@ export function CartDrawer({
             const lineTotal =
               typeof item.itemTotalPrice === "number"
                 ? item.itemTotalPrice
-                : unit * item.quantidade;
+                : lineTotalOf(unit, item.quantidade);
             return {
               productId: item.productId,
+              // Peso/volume: decimal; a API revalida contra o `unit_type` do produto.
               quantity: item.quantidade,
+              unit_type: normalizeProductUnit(item.unitType),
               addonIds: (item.selectedOptions ?? []).map((option) => option.id),
               // Meio a meio: a API revalida os 2 sabores e recalcula o preço.
               ...(item.halfHalfFlavors && item.halfHalfFlavors.length === 2
@@ -667,6 +680,7 @@ export function CartDrawer({
         return {
           name: withHalfHalfLabel(item.productName, item.halfHalfFlavors),
           quantity: item.quantidade,
+          unit_type: normalizeProductUnit(item.unitType),
           unit_price: priceOnRequest ? null : item.unitPrice,
           line_total: priceOnRequest ? null : item.itemTotalPrice,
           price_on_request: priceOnRequest,
@@ -753,6 +767,7 @@ export function CartDrawer({
           ) : (
             <ul className="space-y-3">
               {cartItems.map((item) => {
+                const itemUnit = normalizeProductUnit(item.unitType);
                 const unit =
                   item.unitPrice ??
                   (item.basePrice ?? 0) +
@@ -763,7 +778,7 @@ export function CartDrawer({
                 const lineTotal =
                   typeof item.itemTotalPrice === "number"
                     ? item.itemTotalPrice
-                    : unit * item.quantidade;
+                    : lineTotalOf(unit, item.quantidade);
                 return (
                   <li
                     key={item.id}
@@ -791,6 +806,13 @@ export function CartDrawer({
                             Obs.: {item.notes}
                           </p>
                         )}
+                        {/* Peso/volume: mostra a medida e o preço por unidade. */}
+                        {itemUnit !== "un" && !isCartItemPriceOnRequest(item) && (
+                          <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                            {formatQuantityLabel(item.quantidade, itemUnit)} ×{" "}
+                            {formatUnitPrice(unit, itemUnit)}
+                          </p>
+                        )}
                       </div>
                       {isCartItemPriceOnRequest(item) ? (
                         <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
@@ -805,38 +827,20 @@ export function CartDrawer({
 
                     <div className="mt-2.5 flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          aria-label={`Diminuir a quantidade de ${
-                            item.productName ?? "item"
-                          }`}
-                          disabled={item.quantidade <= 1}
-                          onClick={() =>
-                            setLineQuantity(item.id, item.quantidade - 1)
-                          }
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-base font-bold text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
-                        >
-                          −
-                        </button>
-                        <span
-                          aria-live="polite"
-                          className="min-w-6 text-center text-sm font-bold tabular-nums text-gray-900 dark:text-white"
-                        >
-                          {item.quantidade}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Aumentar a quantidade de ${
-                            item.productName ?? "item"
-                          }`}
-                          disabled={item.quantidade >= 99}
-                          onClick={() =>
-                            setLineQuantity(item.id, item.quantidade + 1)
-                          }
-                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-base font-bold text-white transition hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-yellow-400 dark:text-gray-950 dark:hover:bg-yellow-300"
-                        >
-                          +
-                        </button>
+                        {/* Edição direta da quantidade: o campo aceita o valor
+                            digitado e normaliza ao sair. */}
+                        <QuantityStepper
+                          unit={itemUnit}
+                          value={item.quantidade}
+                          onChange={(next) => {
+                            // Texto ainda inválido: mantém a última quantidade.
+                            if (next !== null) setLineQuantity(item.id, next);
+                          }}
+                          max={maxQuantityFor(itemUnit)}
+                          itemLabel={item.productName ?? "item"}
+                          size="md"
+                          tone="storefront"
+                        />
                       </div>
                       <button
                         type="button"

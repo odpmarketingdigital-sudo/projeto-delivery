@@ -5,9 +5,12 @@ import { redirect } from "next/navigation";
  *
  * Até a Fase 2 aqui vivia a tela monolítica de configurações. As seções viraram
  * páginas próprias no grupo Configurações da sidebar
- * (`/painel/configuracoes/{loja,horario,entrega,pagamentos,salao,impressao}` +
+ * (`/painel/configuracoes/{loja,horario,entrega,pagamentos,impressao}` +
  * `/painel/integracoes`), e esta raiz redireciona para a primeira delas
  * (**Loja**) para não quebrar favoritos, e-mails e links antigos.
+ *
+ * A antiga página `/painel/configuracoes/salao` foi removida (a Taxa de garçom
+ * foi para Pagamentos) e hoje também só redireciona.
  *
  * A query string é preservada (`?establishment_id=...` de deep-links do super
  * admin, por exemplo): a rota de destino lê os mesmos parâmetros.

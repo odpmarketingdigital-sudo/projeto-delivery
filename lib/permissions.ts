@@ -36,7 +36,6 @@ export const PERMISSION_KEYS = [
   "config_horario",
   "config_entrega",
   "config_pagamentos",
-  "config_salao",
   "config_impressao",
   "integracoes",
   "assinatura",
@@ -191,13 +190,6 @@ export const PERMISSION_MODULES: readonly PermissionModule[] = [
     href: "/painel/configuracoes/pagamentos",
   },
   {
-    key: "config_salao",
-    label: "Salão",
-    description: "Mesas, comandas e o PIN do modo garçom (legado).",
-    group: "configuracoes",
-    href: "/painel/configuracoes/salao",
-  },
-  {
     key: "config_impressao",
     label: "Impressão",
     description: "Impressoras térmicas, estações e agente local.",
@@ -261,7 +253,6 @@ export const PANEL_PAGE_PERMISSIONS: Readonly<
   "config-horario": "config_horario",
   "config-entrega": "config_entrega",
   "config-pagamentos": "config_pagamentos",
-  "config-salao": "config_salao",
   "config-impressao": "config_impressao",
   "config-equipe": "equipe",
   integracoes: "integracoes",
@@ -307,6 +298,9 @@ const ROUTE_PERMISSION_RULES_UNSORTED: readonly RoutePermissionRule[] = [
   ),
   // Tela de entrada/saída do modo garçom (legado) é parte do salão.
   { prefix: "/painel/garcom", permission: "mesas" },
+  // `/painel/configuracoes/salao` não tem regra própria: a tela foi removida e
+  // a rota só redireciona para `/painel/configuracoes/pagamentos` (fail-open),
+  // então o redirect acontece antes de qualquer checagem de módulo.
 ];
 
 const ROUTE_PERMISSION_RULES: readonly RoutePermissionRule[] = [
@@ -388,7 +382,16 @@ type ApiPermissionRule = {
  * ficam lado a lado aqui.
  */
 const API_PERMISSION_RULES_UNSORTED: readonly ApiPermissionRule[] = [
-  { prefix: "/api/establishment/waiter-pin", permission: "config_salao" },
+  // Taxa de garçom: o card vive em `/painel/configuracoes/pagamentos`
+  // (`config_pagamentos`), então quem administra Pagamentos também passa pelo
+  // middleware; o handler continua exigindo o dono da loja.
+  {
+    prefix: "/api/establishment/service-fee",
+    permission: ["config_pagamentos", "config_loja"],
+  },
+  // PIN do modo garçom (legado): sem tela na UI desde a remoção de
+  // `/painel/configuracoes/salao`; cai na regra geral de `/api/establishment`
+  // (`config_loja`), e o handler segue exigindo o dono da loja.
   { prefix: "/api/establishment/ai", permission: "whatsapp" },
   { prefix: "/api/establishment", permission: "config_loja" },
   { prefix: "/api/team", permission: "equipe" },

@@ -3,6 +3,11 @@
 import { useCart } from "@/context/CartContext";
 import { isCartItemPriceOnRequest } from "@/lib/catalogOrder";
 import { normalizeMinOrderValue } from "@/lib/minOrder";
+import {
+  countAsItems,
+  lineTotalOf,
+  normalizeProductUnit,
+} from "@/lib/units";
 
 interface CartSummaryProps {
   /** Abre a sacola (drawer) onde o frete é calculado antes do checkout. */
@@ -57,8 +62,10 @@ export function CartSummary({
     ? items.filter((item) => item.establishmentId === establishmentId)
     : items;
 
+  // Peso/volume conta como 1 item nos contadores (nunca "3,5 itens").
   const itemCount = visibleItems.reduce(
-    (acc, item) => acc + item.quantidade,
+    (acc, item) =>
+      acc + countAsItems(item.quantidade, normalizeProductUnit(item.unitType)),
     0
   );
   const subtotal = visibleItems.reduce((acc, item) => {
@@ -69,7 +76,7 @@ export function CartSummary({
       item.unitPrice ??
       (item.basePrice ?? 0) +
         (item.selectedOptions ?? []).reduce((sum, option) => sum + option.price, 0);
-    return acc + unit * item.quantidade;
+    return acc + lineTotalOf(unit, item.quantidade);
   }, 0);
 
   const hasItems = visibleItems.length > 0 && itemCount > 0;

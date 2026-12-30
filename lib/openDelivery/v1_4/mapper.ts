@@ -24,6 +24,7 @@ import { CARD_PAYMENT_METHOD } from "@/lib/cardBrands";
 import { MEAL_VOUCHER_PAYMENT_METHOD } from "@/lib/mealVouchers";
 import { PIX_DIRECT_PAYMENT_METHOD } from "@/lib/pix/brcode";
 import { returnDeliveryInstructions } from "@/lib/returnFee";
+import { normalizeProductUnit } from "@/lib/units";
 import { openDeliveryRecord } from "../http";
 import {
   OPEN_DELIVERY_EVENT_STATUS,
@@ -190,6 +191,7 @@ export function toOpenDeliveryItems(
       name: item.name,
       externalCode: item.product_id,
       quantity: item.quantity,
+      unitType: normalizeProductUnit(item.unit_type),
       unitPrice: money(Math.max(0, item.unit_price - addonsPrice)),
       totalPrice: money(item.unit_price * item.quantity),
       observations: item.notes,

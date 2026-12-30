@@ -21,6 +21,7 @@ import {
   type EstimatedDeliveryWindow,
 } from "@/lib/deliveryEstimate";
 import { formatDateBR, todayDateValue } from "@/lib/dateRange";
+import { normalizeProductUnit, normalizeQuantity } from "@/lib/units";
 import { AdminHeader } from "./components/AdminHeader";
 import { OrderSoundControl } from "./components/OrderSoundControl";
 import { useOrderSoundContext } from "./components/OrderSoundProvider";
@@ -83,13 +84,16 @@ function toPanelOrder(raw: unknown): PanelOrder | null {
         : null,
     items: items.map((it) => {
       const o = (typeof it === "object" && it !== null ? it : {}) as Record<string, unknown>;
-      const qty = Math.max(1, Math.floor(num(o.quantity ?? o.quantidade, 1)));
+      const unitType = normalizeProductUnit(o.unit_type);
+      // Quantidade decimal em peso/volume; `un` continua inteira.
+      const qty = normalizeQuantity(o.quantity ?? o.quantidade ?? 1, unitType) ?? 1;
       const unit = num(o.unit_price ?? o.preco, 0);
       const nm = typeof o.name === "string" ? o.name : typeof o.produto === "string" ? o.produto : "Item";
       return {
         product_id: typeof o.product_id === "string" ? o.product_id : undefined,
         name: nm,
         quantity: qty,
+        unit_type: unitType,
         unit_price: unit,
         line_total: num(o.line_total, unit * qty),
         addons: Array.isArray(o.addons) ? (o.addons as PanelOrder["items"][number]["addons"]) : [],

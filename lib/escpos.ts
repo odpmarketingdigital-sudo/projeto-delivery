@@ -19,6 +19,14 @@
  * JSON do job para inspeção.
  */
 
+import {
+  formatQuantityLabel,
+  normalizeProductUnit,
+  normalizeQuantity,
+  unitPriceSuffix,
+  type ProductUnit,
+} from "@/lib/units";
+
 export type EscPosPaperWidth = "58" | "80";
 
 /** Colunas úteis por largura de bobina (fonte normal). */
@@ -37,7 +45,10 @@ export interface EscPosAddon {
 
 export interface EscPosItem {
   name: string;
+  /** Quantidade: decimal (até 3 casas) para peso/volume e inteira em `un`. */
   quantity: number;
+  /** Unidade de medida (`un` quando ausente — pedidos anteriores à migração). */
+  unitType?: ProductUnit | string | null;
   unitPrice: number;
   lineTotal: number;
   /** Nome dos sabores no meio a meio (ex.: "Meio Calabresa / Meio Frango"). */
@@ -437,16 +448,22 @@ export function buildEscPosReceipt(
     bold(buffer, false);
 
     data.items.forEach((item) => {
-      const quantity = Number.isFinite(item.quantity) ? item.quantity : 1;
+      // Unidade de medida: `un` imprime "2x Item" (como sempre foi); peso/volume
+      // imprime "1,5 kg Item" e o preço unitário ganha o sufixo " / kg".
+      const unit = normalizeProductUnit(item.unitType);
+      const quantity = normalizeQuantity(item.quantity, unit) ?? 1;
       const showPrice = item.showPrice !== false;
       writePair(
         buffer,
-        `${quantity}x ${plainText(item.name)}`,
+        `${formatQuantityLabel(quantity, unit)} ${plainText(item.name)}`,
         showPrice ? formatEscPosCurrency(item.lineTotal) : ""
       );
       if (showPrice && item.unitPrice > 0 && Number.isFinite(item.unitPrice)) {
         aligned(buffer, "left");
-        textLine(buffer, `  UN: ${formatEscPosCurrency(item.unitPrice)}`);
+        textLine(
+          buffer,
+          `  UN: ${formatEscPosCurrency(item.unitPrice)}${unitPriceSuffix(unit)}`
+        );
       }
       if (item.halfHalfLabel) writeWrapped(buffer, `  ${item.halfHalfLabel}`);
       for (const addon of item.addons ?? []) {

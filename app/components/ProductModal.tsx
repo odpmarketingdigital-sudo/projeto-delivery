@@ -17,6 +17,19 @@ import {
   groupMinSelect,
   isSingleChoiceGroup,
 } from "@/lib/optionGroups";
+import {
+  PRODUCT_UNIT_LABELS,
+  formatQuantity,
+  formatQuantityLabel,
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  minQuantityFor,
+  normalizeProductUnit,
+  normalizeQuantity,
+  type ProductUnit,
+} from "@/lib/units";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
 
 interface ProductModalProps {
   product: Product | null;
@@ -36,20 +49,23 @@ interface ProductModalProps {
 }
 const formatBRL = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 
-/** Limite máximo de itens por adição. */
-const MAX_QUANTITY = 99;
-
 /** Modo de preparo de um produto habilitado para meio a meio. */
 type HalfHalfMode = "whole" | "half";
 
-/** Normaliza a quantidade pré-selecionada para um inteiro em [1, limite]. */
+/**
+ * Normaliza a quantidade pré-selecionada para um valor válido na unidade do
+ * produto (`un` = inteiro; peso/volume = decimal até 3 casas), respeitando o
+ * teto (`max`).
+ */
 function normalizeInitialQuantity(
   value: number | undefined,
-  max: number
+  max: number,
+  unit: ProductUnit
 ): number {
-  const limit = Math.max(1, Math.floor(max));
-  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
-  return Math.min(limit, Math.max(1, Math.floor(value)));
+  const min = minQuantityFor(unit);
+  const limit = Math.max(min, max);
+  const parsed = normalizeQuantity(value ?? min, unit) ?? min;
+  return Math.min(limit, Math.max(min, parsed));
 }
 
 /**
@@ -70,12 +86,21 @@ export function ProductModal({
   const allowHalfHalf = product?.allow_half_half === true;
 
   // Estoque controlado define o teto do seletor de quantidade. Sem controle de
-  // estoque, vale o limite padrão do carrinho.
+  // estoque, vale o limite padrão da unidade (99 em `un`/`kg`/`l`).
+  // Unidade de medida: `un` = inteiro; peso/volume = decimal até 3 casas
+  // (produto sem `unit_type` é `un` — catálogo anterior à migração).
+  const unit = normalizeProductUnit(product?.unit_type);
+  const unitCap = maxQuantityFor(unit);
   const stockQuantity =
     product?.track_stock === true
-      ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
-      : MAX_QUANTITY;
-  const maxQuantity = Math.min(MAX_QUANTITY, stockQuantity);
+      ? Math.max(
+          0,
+          unit === "un"
+            ? Math.floor(Number(product.stock_quantity) || 0)
+            : (normalizeQuantity(product.stock_quantity ?? 0, unit) ?? 0)
+        )
+      : unitCap;
+  const maxQuantity = Math.min(unitCap, stockQuantity);
   const soldOut = product?.track_stock === true && stockQuantity <= 0;
 
   // Estados com inicialização baseada no produto atual
@@ -87,8 +112,10 @@ export function ProductModal({
     return initial;
   });
   const [notes, setNotes] = useState("");
-  const [quantity, setQuantity] = useState(() =>
-    normalizeInitialQuantity(initialQuantity, maxQuantity)
+  // `null` = o texto digitado no campo de quantidade ainda não é um valor
+  // válido (bloqueia o envio e exibe "—" no total).
+  const [quantity, setQuantity] = useState<number | null>(() =>
+    normalizeInitialQuantity(initialQuantity, maxQuantity, unit)
   );
   const [triedSubmit, setTriedSubmit] = useState(false);
   // Modo de preparo: "Inteira" (padrão) ou "Meio a meio".
@@ -103,7 +130,7 @@ export function ProductModal({
     for (const g of groups) newInitial[g.id] = [];
     setSelection(newInitial);
     setNotes("");
-    setQuantity(normalizeInitialQuantity(initialQuantity, maxQuantity));
+    setQuantity(normalizeInitialQuantity(initialQuantity, maxQuantity, unit));
     setTriedSubmit(false);
     setHalfMode("whole");
     setSecondFlavorId(null);
@@ -163,7 +190,10 @@ export function ProductModal({
     ? halfHalfBasePrice === null
     : isPriceOnRequest(product?.preco);
   const unitPrice = basePrice + selectedOptions.reduce((a, o) => a + o.price, 0);
-  const totalPrice = unitPrice * quantity;
+  // Regra única: roundCurrency(unit_price * quantity) — vale para peso/volume.
+  // Total em tempo real a partir do que está digitado; `null` = inválido.
+  const totalPrice = lineTotalOf(unitPrice, quantity ?? 0);
+  const quantityInvalid = quantity === null;
   // Grupos que ainda não atingiram a quantidade mínima de seleções (o botão
   // "Adicionar" fica bloqueado enquanto existir algum).
   const invalidGroups = groups.filter(
@@ -192,6 +222,10 @@ export function ProductModal({
         ?.focus({ preventScroll: true });
       return;
     }
+    if (quantity === null) {
+      setTriedSubmit(true);
+      return;
+    }
     addCustomItem({
       productId: product.id,
       productName: product.nome,
@@ -202,6 +236,7 @@ export function ProductModal({
       selectedOptions,
       notes: notes.trim(),
       quantidade: quantity,
+      unitType: unit,
       // Inteira: sem sabores (preço normal do produto). Meio a meio: o par
       // [produto aberto, 2º sabor] congela o preço do sabor mais caro.
       ...(selectedHalfFlavors ? { halfHalfFlavors: selectedHalfFlavors } : {}),
@@ -324,7 +359,7 @@ export function ProductModal({
                 </span>
               ) : (
                 <span className="font-bold tabular-nums dark:text-white">
-                  {formatBRL(halfHalfBasePrice ?? 0)}
+                  {formatUnitPrice(halfHalfBasePrice ?? 0, unit)}
                 </span>
               )
             ) : priceOnRequest ? (
@@ -333,7 +368,7 @@ export function ProductModal({
               </span>
             ) : (
               <span className="font-bold tabular-nums dark:text-white">
-                {formatBRL(product.preco)}
+                {formatUnitPrice(product.preco, unit)}
               </span>
             )}
           </div>
@@ -343,7 +378,9 @@ export function ProductModal({
               <span className={`font-bold tabular-nums ${stockQuantity === 0 ? "text-red-500" : "dark:text-white"}`}>
                 {stockQuantity === 0
                   ? "Esgotado"
-                  : `${stockQuantity} ${stockQuantity === 1 ? "unidade" : "unidades"}`}
+                  : unit === "un"
+                    ? `${stockQuantity} ${stockQuantity === 1 ? "unidade" : "unidades"}`
+                    : formatQuantityLabel(stockQuantity, unit)}
               </span>
             </div>
           )}
@@ -392,7 +429,7 @@ export function ProductModal({
                 <span className="text-xs font-bold tabular-nums text-gray-500 dark:text-gray-400">
                   {isPriceOnRequest(product.preco)
                     ? "Sob consulta"
-                    : formatBRL(product.preco)}
+                    : formatUnitPrice(product.preco, unit)}
                 </span>
               </div>
 
@@ -432,7 +469,10 @@ export function ProductModal({
                         <span className="text-xs font-bold tabular-nums text-gray-500 dark:text-gray-400">
                           {isPriceOnRequest(flavor.preco)
                             ? "Sob consulta"
-                            : formatBRL(flavor.preco)}
+                            : formatUnitPrice(
+                                flavor.preco,
+                                normalizeProductUnit(flavor.unit_type)
+                              )}
                         </span>
                       </label>
                     );
@@ -554,51 +594,56 @@ export function ProductModal({
             <label htmlFor="notes" className="mb-1.5 block text-sm font-bold dark:text-white">Observações <span className="font-normal text-gray-400">(opcional)</span></label>
             <textarea id="notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={300} placeholder="Ex: Sem cebola, molho à parte..." className="w-full resize-none rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-gray-900 focus:outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white" />
           </div>
-          {/* Seletor de quantidade: [-] [n] [+] */}
+          {/* Seletor de quantidade: [-] [campo editável] [+] */}
           <div className="mt-4 rounded-2xl bg-gray-100 p-3 dark:bg-gray-800">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm font-bold text-gray-700 dark:text-gray-200">Quantidade</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label={`Diminuir a quantidade de ${product.nome}`}
-                  disabled={quantity <= 1}
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-lg font-bold leading-none text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-gray-900 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600"
-                >
-                  −
-                </button>
-                <span
-                  aria-live="polite"
-                  aria-label={`Quantidade selecionada: ${quantity}`}
-                  className="min-w-8 text-center text-base font-bold tabular-nums text-gray-900 dark:text-white"
-                >
-                  {quantity}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Aumentar a quantidade de ${product.nome}`}
-                  disabled={quantity >= maxQuantity}
-                  onClick={() =>
-                    setQuantity((q) => Math.min(Math.max(1, maxQuantity), q + 1))
-                  }
-                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900 text-lg font-bold leading-none text-white shadow-sm transition hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-900 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-yellow-400 dark:text-gray-950 dark:hover:bg-yellow-300"
-                >
-                  +
-                </button>
-              </div>
+              <label htmlFor="product-modal-quantity" className="text-sm font-bold text-gray-700 dark:text-gray-200">Quantidade</label>
+              <QuantityStepper
+                id="product-modal-quantity"
+                unit={unit}
+                value={quantity}
+                onChange={setQuantity}
+                min={minQuantityFor(unit)}
+                max={maxQuantity}
+                itemLabel={product.nome}
+                size="lg"
+                tone="storefront"
+              />
             </div>
+            {quantityInvalid && (
+              <p
+                role={triedSubmit ? "alert" : "status"}
+                aria-live="polite"
+                className={`mt-2 text-xs font-semibold ${
+                  triedSubmit
+                    ? "text-red-600 dark:text-red-300"
+                    : "text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {`Quantidade inválida — informe entre ${formatQuantity(
+                  minQuantityFor(unit),
+                  unit
+                )} e ${formatQuantity(maxQuantity, unit)}${
+                  unit === "un" ? "" : ` ${PRODUCT_UNIT_LABELS[unit]}`
+                }.`}
+              </p>
+            )}
             <div className="mt-3 flex items-center justify-between border-t border-gray-200 pt-2.5 text-sm dark:border-gray-700">
               <span className="text-gray-500 dark:text-gray-400">
-                {quantity} {quantity === 1 ? "item" : "itens"} ×{" "}
+                {quantity === null
+                  ? "—"
+                  : unit === "un"
+                    ? `${quantity} ${quantity === 1 ? "item" : "itens"}`
+                    : formatQuantityLabel(quantity, unit)}{" "}
+                ×{" "}
                 {halfHalfInvalid
                   ? "Escolha o 2º sabor"
                   : priceOnRequest
                     ? "Sob consulta"
-                    : formatBRL(unitPrice)}
+                    : formatUnitPrice(unitPrice, unit)}
               </span>
               <span className="font-bold tabular-nums text-gray-900 dark:text-white">
-                {halfHalfInvalid
+                {halfHalfInvalid || quantityInvalid
                   ? "—"
                   : priceOnRequest
                     ? "Sob consulta"
@@ -606,7 +651,11 @@ export function ProductModal({
               </span>
             </div>
           </div>
-          <div className={hasInvalidSelection ? "h-36" : "h-24"} />
+          <div
+            className={
+              hasInvalidSelection ? "h-36" : quantityInvalid ? "h-32" : "h-24"
+            }
+          />
         </div>
         <div className="absolute inset-x-0 bottom-0 border-t bg-white/95 px-4 pb-6 pt-3 backdrop-blur dark:bg-gray-900/95">
           {hasInvalidSelection && (triedSubmit || invalidGroups.length > 0) && (
@@ -637,7 +686,9 @@ export function ProductModal({
                 ? "Escolha o 2º sabor"
                 : priceOnRequest
                   ? "Adicionar ao Carrinho · Sob Consulta"
-                  : `Adicionar ao Carrinho - ${formatBRL(totalPrice)}`}
+                  : quantityInvalid
+                    ? "Adicionar ao Carrinho · —"
+                    : `Adicionar ao Carrinho - ${formatBRL(totalPrice)}`}
           </button>
         </div>
       </div>

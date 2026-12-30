@@ -9,7 +9,7 @@ import {
 import { SettingsCard } from "./components/SettingsCard";
 
 /**
- * Card **Taxa de garçom** de `/painel/configuracoes/salao`.
+ * Card **Taxa de garçom** de `/painel/configuracoes/pagamentos`.
  *
  * Define o percentual SUGERIDO de taxa de garçom no recebimento da conta de mesa
  * (salão e PDV). Quem decide cobrar (ou não) em cada pagamento é quem opera o
@@ -17,16 +17,20 @@ import { SettingsCard } from "./components/SettingsCard";
  * este card só guarda o percentual; `0` desativa a sugestão e o switch deixa de
  * aparecer no recebimento.
  *
+ * Veio da antiga tela Salão (`/painel/configuracoes/salao`, removida; a rota
+ * hoje só redireciona para Pagamentos).
+ *
  * Conversa com `app/api/establishment/service-fee/route.ts`:
  *  - `GET` → `{ service_fee_percent, default_service_fee_percent, migration_required }`;
  *  - `PUT` → `{ service_fee_percent }` (0–100; `0` desativa).
  *
- * Como o `WaiterModeCard`, o card cuida do próprio carregamento/salvamento — a
- * página de salão não tem barra de salvar. A loja alvo vem por prop
+ * O card cuida do próprio carregamento/salvamento, com botão próprio — não usa
+ * a barra sticky de `/painel/configuracoes/pagamentos` (que grava apenas Pix e
+ * bandeiras via `PUT /api/establishment`). A loja alvo vem por prop
  * (`selectedId`).
  */
 interface ServiceFeeCardProps {
-  /** Loja selecionada em `/painel/configuracoes/salao` (null enquanto carrega). */
+  /** Loja selecionada em `/painel/configuracoes/pagamentos` (null enquanto carrega). */
   establishmentId: string | null;
 }
 
@@ -87,8 +91,8 @@ export function ServiceFeeCard({ establishmentId }: ServiceFeeCardProps) {
     }
   }, [establishmentId]);
 
-  // Carrega uma vez por loja (mesmo padrão do `WaiterModeCard`: chamada dentro
-  // de função assíncrona para não disparar `setState` síncrono no efeito).
+  // Carrega uma vez por loja (chamada dentro de função assíncrona para não
+  // disparar `setState` síncrono no efeito).
   useEffect(() => {
     let active = true;
     (async () => {

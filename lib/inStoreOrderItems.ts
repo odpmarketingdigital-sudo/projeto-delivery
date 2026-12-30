@@ -26,6 +26,13 @@ import {
 import { roundCurrency } from "@/lib/pdv";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { HalfHalfFlavor, PanelOrderItem } from "@/lib/types";
+import {
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+  normalizeQuantity,
+  PRODUCT_UNIT_LABELS,
+} from "@/lib/units";
 
 /** Quantidade máxima de itens distintos em um lançamento. */
 export const MAX_IN_STORE_ITEMS = 100;
@@ -64,6 +71,8 @@ interface ProductRow {
   category_id?: string | null;
   /** Habilitado para meio a meio (migração do cardápio). */
   allow_half_half?: boolean | null;
+  /** Unidade de medida (migração 20261227000001); ausente em bases legadas. */
+  unit_type?: string | null;
 }
 
 /** Adicional carregado do banco. */
@@ -113,9 +122,10 @@ export async function buildInStoreOrderItems(
 
   const adminClient = createAdminClient();
 
-  // `category_id`/`allow_half_half` são opcionais: em bases antigas as colunas
-  // podem não existir. Nesse caso a consulta é repetida com o conjunto mínimo —
-  // o meio a meio fica indisponível, mas o lançamento normal continua.
+  // `category_id`/`allow_half_half`/`unit_type` são opcionais: em bases antigas
+  // as colunas podem não existir. Nesse caso a consulta é repetida com o
+  // conjunto mínimo — o meio a meio fica indisponível, mas o lançamento normal
+  // continua (produtos sem `unit_type` são tratados como `un`).
   const productsQuery = (fields: string) =>
     adminClient
       .from("products")
@@ -123,12 +133,12 @@ export async function buildInStoreOrderItems(
       .eq("establishment_id", establishmentId);
 
   let { data: productRows, error: productsError } = await productsQuery(
-    "id, name, price, is_active, category_id, allow_half_half"
+    "id, name, price, is_active, category_id, allow_half_half, unit_type"
   );
 
   if (
     productsError &&
-    /category_id|allow_half_half/i.test(productsError.message ?? "")
+    /category_id|allow_half_half|unit_type/i.test(productsError.message ?? "")
   ) {
     ({ data: productRows, error: productsError } = await productsQuery(
       "id, name, price, is_active"
@@ -188,11 +198,17 @@ export async function buildInStoreOrderItems(
       };
     }
 
-    const quantity = Math.floor(Number(item.quantity));
-    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 99) {
+    // Unidade de medida do cadastro (`un` é o padrão das bases legadas).
+    const unitType = normalizeProductUnit(product.unit_type);
+    // Peso/volume (`kg`/`g`/`l`/`ml`) aceita decimal; `un` continua inteiro.
+    const quantity = normalizeQuantity(item.quantity, unitType);
+    if (quantity === null || quantity > maxQuantityFor(unitType)) {
       return {
         ok: false,
-        error: `Quantidade inválida para "${product.name}".`,
+        error:
+          unitType === "un"
+            ? `Quantidade inválida para "${product.name}".`
+            : `Quantidade inválida para "${product.name}" (informe em ${PRODUCT_UNIT_LABELS[unitType]}, até ${maxQuantityFor(unitType)}).`,
       };
     }
 
@@ -297,7 +313,8 @@ export async function buildInStoreOrderItems(
     }
 
     const unitPrice = roundCurrency(basePrice + addonsPrice);
-    const lineTotal = roundCurrency(unitPrice * quantity);
+    // `lineTotalOf` arredonda preço × quantidade decimal (kg/l) para centavos.
+    const lineTotal = lineTotalOf(unitPrice, quantity);
     subtotal += lineTotal;
 
     const itemNotes = item.notes?.trim();
@@ -306,6 +323,7 @@ export async function buildInStoreOrderItems(
       product_id: product.id,
       name: itemName,
       quantity,
+      unit_type: unitType,
       unit_price: unitPrice,
       line_total: lineTotal,
       addons: selectedAddons,

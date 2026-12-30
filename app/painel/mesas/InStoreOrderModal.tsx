@@ -11,6 +11,13 @@ import {
   InStoreProductModal,
   type InStoreOrderLine,
 } from "./InStoreProductModal";
+import {
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+} from "@/lib/units";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
 
 /**
  * Lançamento de pedido NO SALÃO (mesa ou balcão).
@@ -38,9 +45,6 @@ function createLineKey(productId: string): string {
     .toString(36)
     .slice(2, 7)}`;
 }
-
-/** Teto de quantidade por linha (mesmo limite aceito pela API). */
-const MAX_LINE_QUANTITY = 99;
 
 /** Props do modal. */
 export interface InStoreOrderModalProps {
@@ -165,7 +169,7 @@ export function InStoreOrderModal({
           (acc, addon) => acc + (Number(addon.price) || 0),
           0
         );
-        return sum + (line.price + addonsPrice) * line.quantity;
+        return sum + lineTotalOf(line.price + addonsPrice, line.quantity);
       }, 0),
     [lines]
   );
@@ -190,12 +194,14 @@ export function InStoreOrderModal({
       );
       if (index >= 0) {
         const next = [...current];
+        // Teto por unidade (`un` = 99; g/ml = 9999) e arredondamento na
+        // precisão da coluna (`numeric(12,3)`).
+        const unit = normalizeProductUnit(next[index].unitType);
+        const merged =
+          Math.round((next[index].quantity + line.quantity) * 1000) / 1000;
         next[index] = {
           ...next[index],
-          quantity: Math.min(
-            MAX_LINE_QUANTITY,
-            next[index].quantity + line.quantity
-          ),
+          quantity: Math.min(maxQuantityFor(unit), merged),
         };
         return next;
       }
@@ -203,17 +209,26 @@ export function InStoreOrderModal({
     });
   }, []);
 
-  const changeQuantity = useCallback((key: string, delta: number) => {
+  /**
+   * Atualiza a quantidade da linha com o valor do campo editável (os botões
+   * `−`/`+` do seletor também passam por aqui). Texto ainda inválido (`null`)
+   * mantém o último valor válido; ao sair do campo o seletor normaliza,
+   * arredonda e reenvia o número.
+   */
+  const setLineQuantity = useCallback((key: string, quantity: number | null) => {
+    if (quantity === null) return;
     setLines((current) =>
-      current
-        .map((line) =>
-          line.key === key
-            ? { ...line, quantity: line.quantity + delta }
-            : line
-        )
-        // Quantidade 0 remove a linha da comanda.
-        .filter((line) => line.quantity > 0)
+      current.map((line) => {
+        if (line.key !== key) return line;
+        const unit = normalizeProductUnit(line.unitType);
+        return { ...line, quantity: Math.min(maxQuantityFor(unit), quantity) };
+      })
     );
+  }, []);
+
+  /** Remove a linha inteira (independente da unidade de medida). */
+  const removeLine = useCallback((key: string) => {
+    setLines((current) => current.filter((line) => line.key !== key));
   }, []);
 
   const setLineNotes = useCallback((key: string, value: string) => {
@@ -378,7 +393,10 @@ export function InStoreOrderModal({
                         </span>
                       </span>
                       <span className="shrink-0 text-sm font-bold tabular-nums text-slate-700">
-                        {currency(Number(product.price) || 0)}
+                        {formatUnitPrice(
+                          Number(product.price) || 0,
+                          normalizeProductUnit(product.unit_type)
+                        )}
                       </span>
                     </button>
                   </li>
@@ -416,7 +434,11 @@ export function InStoreOrderModal({
                       (acc, addon) => acc + (Number(addon.price) || 0),
                       0
                     );
-                    const lineTotal = (line.price + addonsPrice) * line.quantity;
+                    const lineUnit = normalizeProductUnit(line.unitType);
+                    const lineTotal = lineTotalOf(
+                      line.price + addonsPrice,
+                      line.quantity
+                    );
                     return (
                       <li
                         key={line.key}
@@ -428,7 +450,7 @@ export function InStoreOrderModal({
                               {line.name}
                             </p>
                             <p className="text-[11px] tabular-nums text-slate-500">
-                              {currency(line.price)} cada
+                              {formatUnitPrice(line.price, lineUnit)} cada
                             </p>
                             {line.halfHalfLabel && (
                               <p className="mt-1 inline-flex rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
@@ -457,27 +479,17 @@ export function InStoreOrderModal({
                         )}
 
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-300">
-                            <button
-                              type="button"
-                              onClick={() => changeQuantity(line.key, -1)}
-                              aria-label={`Diminuir ${line.name}`}
-                              className="h-7 w-7 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-                            >
-                              −
-                            </button>
-                            <span className="w-7 text-center text-xs font-bold tabular-nums text-slate-900">
-                              {line.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => changeQuantity(line.key, 1)}
-                              aria-label={`Aumentar ${line.name}`}
-                              className="h-7 w-7 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-                            >
-                              +
-                            </button>
-                          </div>
+                          {/* Edição direta: o campo aceita o valor digitado e
+                              normaliza ao sair; `−` no piso remove a linha. */}
+                          <QuantityStepper
+                            unit={lineUnit}
+                            value={line.quantity}
+                            onChange={(next) => setLineQuantity(line.key, next)}
+                            max={maxQuantityFor(lineUnit)}
+                            itemLabel={line.name}
+                            size="sm"
+                            onRemoveAtMin={() => removeLine(line.key)}
+                          />
 
                           <input
                             type="text"
@@ -492,9 +504,7 @@ export function InStoreOrderModal({
 
                           <button
                             type="button"
-                            onClick={() =>
-                              changeQuantity(line.key, -line.quantity)
-                            }
+                            onClick={() => removeLine(line.key)}
                             aria-label={`Remover ${line.name} da comanda`}
                             className="rounded-lg p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
                           >

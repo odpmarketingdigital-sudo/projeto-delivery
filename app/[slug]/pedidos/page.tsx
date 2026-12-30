@@ -20,12 +20,19 @@ import {
   orderDeliveryTypeLabel,
   orderStatusLabel,
 } from "@/lib/orderStatus";
+import {
+  formatQuantityLabel,
+  normalizeProductUnit,
+  type ProductUnit,
+} from "@/lib/units";
 
 type OrderStatus = "pendente" | "preparando" | "entrega" | "finalizado" | "cancelado";
 
 interface OrderItem {
   name: string;
   quantity: number;
+  /** Unidade de medida do produto (snapshot do pedido; `un` em pedidos antigos). */
+  unit_type?: ProductUnit | null;
   unit_price: number;
   line_total: number;
   addons?: Array<{ id: string; name: string; price: number }>;
@@ -454,7 +461,10 @@ function OrdersHistoryPage() {
                         >
                           <span className="text-gray-700 dark:text-gray-200">
                             <span className="font-bold tabular-nums text-gray-900 dark:text-white">
-                              {it.quantity}×
+                              {formatQuantityLabel(
+                                it.quantity,
+                                normalizeProductUnit(it.unit_type)
+                              )}
                             </span>{" "}
                             {it.name}
                             {it.addons && it.addons.length > 0 && (

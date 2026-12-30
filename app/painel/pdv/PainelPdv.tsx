@@ -51,6 +51,15 @@ import type {
   PdvPartialSalesResponse,
   RestaurantTable,
 } from "@/lib/types";
+import {
+  PRODUCT_UNIT_LABELS,
+  formatQuantity,
+  formatUnitPrice,
+  lineTotalOf,
+  maxQuantityFor,
+  normalizeProductUnit,
+} from "@/lib/units";
+import { QuantityStepper } from "@/app/components/QuantityStepper";
 import { PdvCashHistory } from "./PdvCashHistory";
 import { PdvCashPanel, type PdvCashAction } from "./PdvCashPanel";
 import { PdvOpenTablesModal } from "./PdvOpenTables";
@@ -110,9 +119,6 @@ interface PdvPaymentRow {
   /** Bandeira digitada em "Outra…" (normalizada por `resolvePdvCardBrand`). */
   cardBrandCustom: string;
 }
-
-/** Teto de quantidade por linha (mesmo limite aceito pela API). */
-const MAX_LINE_QUANTITY = 99;
 
 /** Campo de texto padrão do checkout (foco emerald consistente). */
 const PDV_FIELD_CLASS =
@@ -221,6 +227,7 @@ function receiptLinesFromCart(lines: PdvCartLine[]): PdvReceiptLine[] {
   return lines.map((line) => ({
     name: line.name,
     quantity: line.quantity,
+    unitType: normalizeProductUnit(line.unitType),
     unitPrice: lineUnitPrice(line),
     addons: line.addons.map((addon) => ({
       name: addon.name,
@@ -239,6 +246,7 @@ function receiptLinesFromOrderItems(items: PanelOrderItem[]): PdvReceiptLine[] {
     return {
       name: item.name,
       quantity: Number(item.quantity) || 0,
+      unitType: normalizeProductUnit(item.unit_type),
       unitPrice: Number(item.unit_price) || 0,
       addons: (item.addons ?? []).map((addon) => ({
         name: addon.name,
@@ -268,6 +276,7 @@ function cartLinesFromOrderItems(items: PanelOrderItem[]): PdvCartLine[] {
       name: item.name,
       price: roundCurrency(Math.max(0, unitPrice - addonsTotal)),
       quantity: Number(item.quantity) || 0,
+      unitType: normalizeProductUnit(item.unit_type),
       addonIds: addons.map((addon) => addon.id),
       addons,
       halfHalfFlavorIds: flavors.map((flavor) => flavor.id),
@@ -627,7 +636,7 @@ export function PainelPdv() {
     () =>
       roundCurrency(
         lines.reduce(
-          (sum, line) => sum + roundCurrency(lineUnitPrice(line) * line.quantity),
+          (sum, line) => sum + lineTotalOf(lineUnitPrice(line), line.quantity),
           0
         )
       ),
@@ -737,13 +746,19 @@ export function PainelPdv() {
     setSubmitError(null);
   }, []);
 
-  const changeQuantity = useCallback((key: string, delta: number) => {
+  /**
+   * Atualiza a quantidade da linha com o valor do campo editável (os botões
+   * `−`/`+` do seletor também passam por aqui). Texto ainda inválido (`null`)
+   * mantém o último valor válido; ao sair do campo o seletor normaliza,
+   * arredonda e reenvia o número.
+   */
+  const setLineQuantity = useCallback((key: string, quantity: number | null) => {
+    if (quantity === null) return;
     setLines((prev) =>
-      prev.flatMap((line) => {
-        if (line.key !== key) return [line];
-        const quantity = line.quantity + delta;
-        if (quantity <= 0) return [];
-        return [{ ...line, quantity: Math.min(MAX_LINE_QUANTITY, quantity) }];
+      prev.map((line) => {
+        if (line.key !== key) return line;
+        const unit = normalizeProductUnit(line.unitType);
+        return { ...line, quantity: Math.min(maxQuantityFor(unit), quantity) };
       })
     );
   }, []);
@@ -1609,9 +1624,12 @@ export function PainelPdv() {
               <ul className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
                 {visibleProducts.map((product) => {
                   const hasOptions = productIdsWithOptions.has(product.id);
+                  const unit = normalizeProductUnit(product.unit_type);
                   const stock =
                     product.track_stock === true
-                      ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
+                      ? unit === "un"
+                        ? Math.max(0, Math.floor(Number(product.stock_quantity) || 0))
+                        : Math.max(0, Number(product.stock_quantity) || 0)
                       : null;
                   return (
                     <li key={product.id} className="min-w-0">
@@ -1639,14 +1657,15 @@ export function PainelPdv() {
                                     : "bg-slate-100 text-slate-600"
                                 }`}
                               >
-                                estoque {stock}
+                                estoque {formatQuantity(stock, unit)}
+                                {unit === "un" ? "" : ` ${PRODUCT_UNIT_LABELS[unit]}`}
                               </span>
                             )}
                           </span>
                         )}
                         <span className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
                           <span className="text-sm font-bold tabular-nums text-emerald-700">
-                            {formatPdvCurrency(Number(product.price) || 0)}
+                            {formatUnitPrice(Number(product.price) || 0, unit)}
                           </span>
                           <span
                             aria-hidden="true"
@@ -1687,7 +1706,13 @@ export function PainelPdv() {
               ) : (
                 <fieldset disabled={isPartialLocked} className="min-w-0">
                 <ul className="space-y-2">
-                  {lines.map((line) => (
+                  {lines.map((line) => {
+                    const unit = normalizeProductUnit(line.unitType);
+                    const lineTotal = lineTotalOf(
+                      lineUnitPrice(line),
+                      line.quantity
+                    );
+                    return (
                     <li
                       key={line.key}
                       className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
@@ -1715,37 +1740,27 @@ export function PainelPdv() {
                             </p>
                           )}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => changeQuantity(line.key, -1)}
-                            aria-label={`Diminuir ${line.name}`}
-                            className="h-6 w-6 rounded-md bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-                          >
-                            −
-                          </button>
-                          <span className="w-6 text-center text-sm font-semibold tabular-nums text-slate-900">
-                            {line.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => changeQuantity(line.key, 1)}
-                            aria-label={`Aumentar ${line.name}`}
-                            className="h-6 w-6 rounded-md bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-                          >
-                            +
-                          </button>
-                        </div>
+                        {/* Edição direta: o campo aceita o valor digitado e
+                            normaliza ao sair; `−` no piso remove a linha. */}
+                        <QuantityStepper
+                          unit={unit}
+                          value={line.quantity}
+                          onChange={(next) => setLineQuantity(line.key, next)}
+                          max={maxQuantityFor(unit)}
+                          itemLabel={line.name}
+                          size="sm"
+                          onRemoveAtMin={() => removeLine(line.key)}
+                          className="shrink-0"
+                        />
                       </div>
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-slate-100 pt-2 text-xs">
                         <span className="tabular-nums text-slate-500">
-                          {formatPdvCurrency(lineUnitPrice(line))} un.
+                          {formatUnitPrice(lineUnitPrice(line), unit)}
+                          {unit === "un" ? " un." : ""}
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="font-semibold tabular-nums text-slate-900">
-                            {formatPdvCurrency(
-                              lineUnitPrice(line) * line.quantity
-                            )}
+                            {formatPdvCurrency(lineTotal)}
                           </span>
                           <button
                             type="button"
@@ -1758,7 +1773,8 @@ export function PainelPdv() {
                         </div>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
                 </fieldset>
               )}

@@ -114,8 +114,7 @@ seção, agrupadas em **Configurações** na sidebar (`app/painel/configuracoes/
 | `/painel/configuracoes/loja` | Dados da Loja (nome, descrição, link) + Identidade visual (logo/banner) | `PUT /api/establishment` + Supabase Storage |
 | `/painel/configuracoes/horario` | Horário de funcionamento (7 dias) | `PUT /api/establishment` (`opening_hours`) |
 | `/painel/configuracoes/entrega` | Entrega e Frete + Pedido mínimo + endereço/origem do frete + Taxa de retorno (pagamento na entrega) | `PUT /api/establishment` (+ `GET /api/geocode`) |
-| `/painel/configuracoes/pagamentos` | Pix Direto, Vale-Refeição e Cartão na entrega | `PUT /api/establishment` |
-| `/painel/configuracoes/salao` | Modo garçom (PIN) e atalho para Mesas | `/api/establishment/waiter-pin` |
+| `/painel/configuracoes/pagamentos` | Pix Direto, Vale-Refeição, Cartão na entrega e **Taxa de garçom** (percentual sugerido no recebimento de mesa) | `PUT /api/establishment` e `PUT /api/establishment/service-fee` |
 | `/painel/configuracoes/impressao` | Impressão térmica e agente local | `/api/print/*` |
 | `/painel/configuracoes/equipe` | Equipe e Permissões (membros + módulos liberados) | `/api/team*` |
 | `/painel/integracoes` | Sistema de entregas (webhook) e Open Delivery | próprio card |
@@ -123,6 +122,11 @@ seção, agrupadas em **Configurações** na sidebar (`app/painel/configuracoes/
 - A raiz `/painel/configuracoes` **redireciona** para
   `/painel/configuracoes/loja` (preservando a query string), então favoritos,
   e-mails e deep-links antigos continuam funcionando;
+- A antiga `/painel/configuracoes/salao` foi **removida**: a Taxa de garçom
+  passou para `/painel/configuracoes/pagamentos`, o cadastro de mesas/QR
+  Codes/comanda vive em `/painel/mesas` e a gestão de acessos em
+  `/painel/configuracoes/equipe`. A rota **redireciona** para Pagamentos
+  (preservando a query string) em vez de devolver 404;
 - O prefixo `/painel/configuracoes` segue liberado pelo paywall
   (`PAYWALL_BYPASS_PREFIXES` em [`lib/subscriptions.ts`](lib/subscriptions.ts));
 - Componentes compartilhados em `app/painel/configuracoes/components/`:
@@ -161,7 +165,7 @@ Supabase Auth (`profiles.role = 'member'`) e um vínculo em
 | --- | --- |
 | Banco | `supabase/migrations/20261218000001_create_establishment_members.sql` — tabela `establishment_members`, papel `member` em `profiles`, funções `is_establishment_owner`/`is_establishment_member` e RLS (`select self` para o membro, leitura/escrita para o dono + super admin; policy `establishments_select_member`) |
 | Chaves de permissão | [`lib/permissions.ts`](lib/permissions.ts) — `PERMISSION_KEYS`, `PERMISSION_MODULES` (chave, rótulo, descrição, grupo, rota), `hasPermission()`, `firstAllowedRoute()`, `permissionForPanelPath()`, `permissionForApiRequest()` e `canAccessApiRequest()` |
-| Módulos | `dashboard`, `pedidos`, `mesas`, `pdv`, `cardapio`, `clientes`, `cupons`, `fidelidade`, `whatsapp`, `config_loja`, `config_horario`, `config_entrega`, `config_pagamentos`, `config_salao`, `config_impressao`, `integracoes`, `assinatura`, `equipe` |
+| Módulos | `dashboard`, `pedidos`, `mesas`, `pdv`, `cardapio`, `clientes`, `cupons`, `fidelidade`, `whatsapp`, `config_loja`, `config_horario`, `config_entrega`, `config_pagamentos`, `config_impressao`, `integracoes`, `assinatura`, `equipe` |
 | Listagem | `GET /api/team?establishment_id=…` |
 | Criar | `POST /api/team` (`{ name, email, password, role_label, permissions }`) — cria a conta no Auth (`email_confirm: true`, senha inicial definida pelo dono), o `profiles` (`role: member`) e o vínculo; faz rollback da conta Auth se o vínculo falhar |
 | Editar | `PATCH /api/team/[id]` (`{ name?, role_label?, permissions?, active? }`) — sincroniza `profiles.name`/`user_metadata.name` e `profiles.status` |
@@ -172,10 +176,11 @@ Supabase Auth (`profiles.role = 'member'`) e um vínculo em
 | Pós-login | `/auth/continuar` manda o `member` direto para `firstAllowedRoute(permissions)` (em vez de `/painel`/Dashboard) |
 | Quem gerencia | `admin` dono da loja (sempre a própria loja), `super_admin` (qualquer loja, com `establishment_id`) e `member` com a permissão `equipe` (só concede módulos que já possui). RLS continua restrita ao dono/super admin + leitura do próprio vínculo |
 
-- **Modo garçom (legado/opcional):** `WaiterModeCard`, PIN em
-  `establishment_waiter_pins`, cookie `ipepper_modo_garcom` e `lib/waiterMode.ts`
-  seguem funcionando como antes (restrição do aparelho do salão). Para
-  permissões por pessoa, use a Equipe;
+- **Modo garçom (legado/opcional):** PIN em `establishment_waiter_pins`,
+  cookie `ipepper_modo_garcom`, `lib/waiterMode.ts` e a tela
+  `/painel/garcom` seguem funcionando como antes (restrição do aparelho do
+  salão). A tela de configuração do PIN foi removida junto com
+  `/painel/configuracoes/salao` — para permissões por pessoa, use a Equipe;
 - **Compatibilidade:** admin/super admin continuam com acesso total
   (`permissions` nulo); o menu e o pós-login só mudam para `role = 'member'`;
 - **Paywall:** o membro não responde pela assinatura da loja — `PainelGuard` não
